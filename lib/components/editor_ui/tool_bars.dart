@@ -389,15 +389,20 @@ class _ToolSubBarState extends State<ToolSubBar> {
 
   Widget _bar(List<Widget> children) {
     // another tool's options: the bar grows or shrinks to them, not jumps
-    final items = AnimatedSize(
-      duration: isThisATest ? Duration.zero : BnMotion.normal,
+    final flex = Flex(
+      direction: axis,
+      mainAxisSize: MainAxisSize.min,
+      spacing: 2,
+      children: children,
+    );
+    // a zero-length AnimatedSize re-dirties itself during layout (asserts
+    // in tests), so tests and "reduce motion" get the plain bar
+    final items = isThisATest || MediaQuery.disableAnimationsOf(context)
+        ? flex
+        : AnimatedSize(
+      duration: BnMotion.normal,
       curve: BnMotion.curve,
-      child: Flex(
-        direction: axis,
-        mainAxisSize: MainAxisSize.min,
-        spacing: 2,
-        children: children,
-      ),
+      child: flex,
     );
     if (widget.framed) return BnSubBar(vertical: _vertical, children: [items]);
     return RepaintBoundary(child: items);
