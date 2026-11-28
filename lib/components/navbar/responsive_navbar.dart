@@ -99,7 +99,8 @@ class ResponsiveNavbar extends HookWidget {
             right: 0,
             bottom: padding.bottom + _dockLift,
             child: Center(
-              child: BnSlideFade(
+              child: _FitPhone(
+                child: BnSlideFade(
                 visible: showDock,
                 child: Material(
                   type: MaterialType.transparency,
@@ -116,6 +117,7 @@ class ResponsiveNavbar extends HookWidget {
                     ),
                   ),
                 ),
+                ),
               ),
             ),
           ),
@@ -130,6 +132,23 @@ class ResponsiveNavbar extends HookWidget {
     final dock = dockContext.findRenderObject()! as RenderBox;
     final topLeft = dock.localToGlobal(Offset(dock.size.width - 100, 0));
     HomeChrome.newMenu.value.show(dockContext, topLeft & const Size(100, 1));
+  }
+}
+
+/// On a phone, shrinks [child] to fit 16 dp in from the sides: a large
+/// text size or a long "New" would otherwise push the dock off screen.
+class _FitPhone extends StatelessWidget {
+  const _FitPhone({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!HomeChrome.isPhone(context)) return child;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: FittedBox(fit: BoxFit.scaleDown, child: child),
+    );
   }
 }
 

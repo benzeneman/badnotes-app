@@ -2,6 +2,7 @@ import 'package:badnotes/components/home/desk.dart';
 import 'package:badnotes/components/home/home_shell.dart';
 import 'package:badnotes/components/home/preview_card.dart';
 import 'package:badnotes/components/home/home_layout_button.dart';
+import 'package:badnotes/components/home/sort_button.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
 import 'package:badnotes/components/ui/ui.dart';
 import 'package:badnotes/data/extensions/change_notifier_extensions.dart';
@@ -17,12 +18,13 @@ class DocumentGrid extends StatelessWidget {
     required this.selectedFiles,
     this.onNew,
     this.newLabel = 'New notebook',
-    this.folders = const [],
+    this.mixed,
   });
 
-  /// Tiles shown before the notebooks, in the grid only: folders, when they
-  /// share the notebooks' grid.
-  final List<Widget> folders;
+  /// In the grid only, in place of [files]: folders (their tiles) and
+  /// notebooks (their paths, from [files]) in one order, when they share
+  /// the grid. See [mixedOrder].
+  final List<Object>? mixed;
 
   /// Ignores the grid or list setting.
   final bool forceGrid;
@@ -42,8 +44,10 @@ class DocumentGrid extends StatelessWidget {
     selectedFiles.notifyListenersPlease();
   }
 
-  Widget _fileAt(int index, {required bool asRow}) {
-    final file = files[index];
+  Widget _fileAt(int index, {required bool asRow}) =>
+      _file(files[index], asRow: asRow);
+
+  Widget _file(String file, {required bool asRow}) {
     // No fade in: it replayed on every card that scrolled back into view, each
     // frame of it drawing the card offscreen.
     return RepaintBoundary(
@@ -97,25 +101,33 @@ class DocumentGrid extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.crossAxisExtent;
         final wide = HomeChrome.isWide(context);
-        const gap = 18.0;
+        // phones: two covers a row, three from 480 dp, closer together
+        final phone = HomeChrome.isPhone(context);
+        final gap = phone ? 12.0 : 18.0;
         final minWidth = minCoverWidth(stows.homeCoverSize.value, wide: wide);
-        final columns = ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
+        final columns = phone
+            ? (MediaQuery.sizeOf(context).width >= 480 ? 3 : 2)
+            : ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
         final tileWidth = (width - gap * (columns - 1)) / columns;
-        // the cover (3:4), then the title and date under it
-        final tileHeight = tileWidth * 4 / 3 + 10 + 40;
+        // the cover (3:4), then the title and date under it, which grow
+        // with the text size
+        final tileHeight =
+            tileWidth * 4 / 3 + 10 + MediaQuery.textScalerOf(context).scale(40);
         return SliverGrid.builder(
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
             crossAxisCount: columns,
             crossAxisSpacing: gap,
-            mainAxisSpacing: 22,
+            mainAxisSpacing: phone ? 18 : 22,
             mainAxisExtent: tileHeight,
           ),
-          itemCount: folders.length + count + (withNew ? 1 : 0),
+          itemCount: (mixed?.length ?? count) + (withNew ? 1 : 0),
           itemBuilder: (context, i) {
-            if (i < folders.length) return folders[i];
-            i -= folders.length;
-            if (i == count) {
+            if (i == (mixed?.length ?? count)) {
               return DashedAddTile(label: newLabel, onTap: onNew!);
+            }
+            if (mixed case final mixed?) {
+              final item = mixed[i];
+              return item is Widget ? item : _file(item as String, asRow: false);
             }
             return _fileAt(i, asRow: false);
           },
@@ -123,4 +135,34 @@ class DocumentGrid extends StatelessWidget {
       },
     );
   }
+}
+
+/// A folder or a notebook, for [mixedOrder].
+typedef GridEntry = ({String name, bool isFolder, DateTime? time});
+
+/// Folders and notebooks in one order, as [sort] says: by name across both
+/// (A–Z or Z–A), or by when each last changed (newest or oldest first; an
+/// unknown time counts as the oldest). Ties go by name, then folders first.
+List<GridEntry> mixedOrder(List<GridEntry> entries, SortMetric sort) {
+  int byName(GridEntry a, GridEntry b) {
+    final c = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    if (c != 0) return c;
+    return a.isFolder == b.isFolder ? 0 : (a.isFolder ? -1 : 1);
+  }
+
+  final never = DateTime(0);
+  int byTime(GridEntry a, GridEntry b) =>
+      (a.time ?? never).compareTo(b.time ?? never);
+  return [...entries]..sort(switch (sort) {
+    .nameAToZ => byName,
+    .nameZToA => (a, b) => byName(b, a),
+    .lastModifiedNewToOld => (a, b) {
+      final c = byTime(b, a);
+      return c != 0 ? c : byName(a, b);
+    },
+    .lastModifiedOldToNew => (a, b) {
+      final c = byTime(a, b);
+      return c != 0 ? c : byName(a, b);
+    },
+  });
 }

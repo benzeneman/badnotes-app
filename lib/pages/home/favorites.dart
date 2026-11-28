@@ -171,16 +171,20 @@ class _FavoritesPageState extends State<FavoritesPage> {
             SliverLayoutBuilder(
               builder: (context, constraints) {
                 final width = constraints.crossAxisExtent;
-                const gap = 18.0;
+                // as the desk's grid: phones two a row, three from 480 dp
+                final phone = HomeChrome.isPhone(context);
+                final gap = phone ? 12.0 : 18.0;
                 final minWidth = DocumentGrid.minCoverWidth(
                   stows.homeCoverSize.value,
                   wide: HomeChrome.isWide(context),
                 );
-                final columns = ((width + gap) / (minWidth + gap))
-                    .floor()
-                    .clamp(2, 10);
+                final columns = phone
+                    ? (MediaQuery.sizeOf(context).width >= 480 ? 3 : 2)
+                    : ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
                 final tileWidth = (width - gap * (columns - 1)) / columns;
-                final tileHeight = tileWidth * 4 / 3 + 10 + 40;
+                final tileHeight = tileWidth * 4 / 3 +
+                    10 +
+                    MediaQuery.textScalerOf(context).scale(40);
                 return SliverGrid.builder(
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,

@@ -190,6 +190,8 @@ class _TrashRow extends HookWidget {
                   const SizedBox(height: 2),
                   Text(
                     'Notebook · deleted ${homeShortDate(entry.deletedAt)}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: BnType.caption.copyWith(color: colors.muted),
                   ),
                 ],

@@ -434,9 +434,22 @@ class HomeTitle extends StatelessWidget {
         children: [
           titled,
           const SizedBox(height: 22),
-          trailing is BnSegmented
-              ? trailing!
-              : Align(alignment: .centerLeft, child: trailing),
+          if (trailing is BnSegmented && HomeChrome.isPhone(context))
+            // the full width when its labels fit, else it scrolls: shared
+            // out on a phone, "Notebooks" and "Favorites" were cut short
+            LayoutBuilder(
+              builder: (context, box) => SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minWidth: box.maxWidth),
+                  child: IntrinsicWidth(child: trailing),
+                ),
+              ),
+            )
+          else if (trailing is BnSegmented)
+            trailing!
+          else
+            Align(alignment: .centerLeft, child: trailing),
         ],
       );
     }
