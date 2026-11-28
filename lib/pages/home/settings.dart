@@ -527,6 +527,19 @@ class _LanguagePage extends StatelessWidget {
 class _WritingSettings extends StatelessWidget {
   const new();
 
+  /// What the gestures on a page do, for the help list.
+  static const _gestures = [
+    ('Two-finger tap', 'Undo (tap again to undo more)'),
+    ('Three-finger tap', 'Redo'),
+    ('Two fingers', 'Pinch to zoom, drag to scroll'),
+    ('Hold the pen still', 'Add a link or comment, or paste'),
+    ('Hold on a picture, note or shape', 'Select it with the lasso'),
+    ('Double-tap a sticky note', 'Type on it'),
+    ('Hold the pen on a loop', 'Lasso what it goes round'),
+    ('Draw and hold', 'Turn the line into a clean shape (when on)'),
+    ('Scribble over ink', 'Erase it (when on, in the pen options)'),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final labels = t.settings.prefLabels;
@@ -547,6 +560,31 @@ class _WritingSettings extends StatelessWidget {
               title: labels.hideFingerDrawingToggle,
               pref: stows.hideFingerDrawingToggle,
             ),
+            BnPrefSwitchRow(
+              title: 'Allow one-finger panning',
+              subtitle:
+                  'When a stylus writes, one finger scrolls. Off, it takes two',
+              pref: stows.allowOneFingerPan,
+            ),
+            BnPrefSwitchRow(
+              title: 'Predict pen movement',
+              subtitle: 'A faint line runs just ahead of the pen as you write',
+              pref: stows.predictPen,
+            ),
+            BnPrefSwitchRow(
+              title: 'Hold a loop to lasso',
+              subtitle:
+                  'Circle ink with the pen, then hold the pen on the loop to '
+                  'select it',
+              pref: stows.holdLoopToLasso,
+            ),
+          ],
+        ),
+        BnSettingsGroup(
+          label: 'Gestures',
+          children: [
+            for (final (title, subtitle) in _gestures)
+              BnSettingsRow(title: title, subtitle: subtitle),
           ],
         ),
         const PressureCurveSettings(),

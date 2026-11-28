@@ -1786,17 +1786,26 @@ class EditorState extends State<Editor> {
   Timer? _longPressTimer;
 
   /// The picture, sticky note or shape under [globalPosition] that holding
-  /// still there picks, unless the lasso is in use (it has its own menu).
+  /// still there picks with the lasso, with any tool but the eraser and the
+  /// laser.
   ({int pageIndex, Stroke? shape, EditorImage? image})? _heldPickable(
     Offset globalPosition,
   ) {
-    if (currentTool is Select || currentTool is Eraser) return null;
+    if (currentTool is Eraser || currentTool is LaserPointer) return null;
     final pageIndex = onWhichPageIsFocalPoint(globalPosition);
     if (pageIndex == null) return null;
     final page = coreInfo.pages[pageIndex];
     final renderBox = page.renderBox;
     if (renderBox == null) return null;
     final position = renderBox.globalToLocal(globalPosition);
+    // the lasso held on what it has picked is about to move all of it
+    final select = Select.currentSelect;
+    if (currentTool is Select &&
+        select.doneSelecting &&
+        select.selectResult.pageIndex == pageIndex &&
+        select.grabs(position)) {
+      return null;
+    }
     final shape = _shapeAt(page, position);
     final image = shape == null ? _imageAt(page, position) : null;
     if (shape == null && image == null) return null;
@@ -1808,6 +1817,8 @@ class EditorState extends State<Editor> {
   /// there. A pen's stroke that had just started is dropped: it was only the
   /// hold.
   Future<void> _onCanvasLongPress(Offset globalPosition) async {
+    // presenting: a laser held still is pointing, never asking for a menu
+    if (currentTool is LaserPointer) return;
     if (_toolsHidden) {
       final end = await showAppleDialog<bool>(
         context: context,
@@ -1842,16 +1853,31 @@ class EditorState extends State<Editor> {
     final renderBox = page.renderBox;
     if (renderBox == null) return;
     final position = renderBox.globalToLocal(globalPosition);
-    // pictures have their own long-press menu with the lasso
-    if (currentTool is Select && _imageAt(page, position) != null) return;
+    final tool = currentTool;
+    final held = _heldPickable(globalPosition);
+    // the page menu is for writing tools (and the lasso's Paste here)
+    final menu =
+        (tool is Pen && tool is! ShapePen && tool is! Tape) || tool is Select;
+    final loop =
+        stows.holdLoopToLasso.value &&
+        tool is Pen &&
+        _lastLoop?.page == page;
+    if (held == null && !menu && !loop) return;
 
     _tapDownAt = null;
     Pen.currentStroke = null;
     page.currentStrokeTick.value++;
+
+    // held on a loop just drawn round some ink: the ink is lassoed
+    if (loop && _lassoFromHeldLoop(page, position)) {
+      HapticFeedback.mediumImpact();
+      return;
+    }
+    if (held == null && !menu) return;
     HapticFeedback.mediumImpact();
 
     // held still on a picture, sticky note or shape: picks it (a link opens)
-    if (_heldPickable(globalPosition) case final held?) {
+    if (held != null) {
       final (:pageIndex, :shape, :image) = held;
       if (image is SvgEditorImage) {
         final bytes = await image.fileBytes();
@@ -1859,7 +1885,6 @@ class EditorState extends State<Editor> {
         final pin = bytes == null ? null : pinFromSvg(utf8.decode(bytes));
         if (pin != null) return _openPin(image, pin, editable: true);
       }
-      final tool = currentTool;
       setState(() {
         if (tool is! Select) _toolBeforeTapEdit = tool;
         final lastNonEraserTool = _lastNonEraserTool;
@@ -2396,6 +2421,8 @@ class EditorState extends State<Editor> {
 
   void _onCanvasPointerDown(PointerDownEvent event) {
     if (currentTool is LaserPointer) LaserPointer.noteActivity();
+    // a hand coming down as the laser lifts is resting, not scrolling
+    PalmRejection.laserActive = currentTool is LaserPointer;
     _pointersDown++;
     if (_pointersDown >= 2) _hadMultiTouch = true;
     _tapDownAt = _pointersDown == 1 ? event.position : null;
@@ -2406,7 +2433,9 @@ class EditorState extends State<Editor> {
       final position = event.position;
       _longPressTimer = Timer(
         // held on a picture or shape, it's picked sooner than the page menu
-        _heldPickable(position) != null
+        _heldPickable(position) != null ||
+                (_lastLoop != null &&
+                    inLoopHoldWindow(_lastLoop!.at, _tapDownTime))
             ? const Duration(milliseconds: 400)
             : const Duration(milliseconds: 600),
         () => _onCanvasLongPress(position),
@@ -3023,10 +3052,16 @@ class EditorState extends State<Editor> {
 
     if (currentTool is Pen) {
       if (!_drawHoldSnapped) {
-        (currentTool as Pen).onDragUpdate(position, currentPressure);
+        (currentTool as Pen).onDragUpdate(
+          position,
+          currentPressure,
+          time: details.sourceTimeStamp,
+        );
         _armDrawHold(position);
         page.currentStrokeTick.value++;
       } else {
+        // a held shape has no tail running on ahead
+        Pen.recentSamples.clear();
         _resizeHeldShape(position);
         page.currentStrokeTick.value++;
       }
@@ -3422,7 +3457,18 @@ class EditorState extends State<Editor> {
         // repaints the page for it, so it could vanish until the next repaint.
         page.redrawStrokes();
         audioNotes?.onStrokeAdded(newStroke);
-        history.recordChange(HistoricAdd(strokes: [newStroke], images: []));
+        final added = HistoricAdd(strokes: [newStroke], images: []);
+        history.recordChange(added);
+        // only the cheap check now: what it goes round is looked at if the
+        // pen comes back to hold it, see [_lassoFromHeldLoop]
+        _lastLoop =
+            stows.holdLoopToLasso.value &&
+                currentTool is! ShapePen &&
+                currentTool is! Tape &&
+                currentTool is! Highlighter &&
+                isClosedLoop(newStroke.centerPoints)
+            ? (stroke: newStroke, item: added, page: page, at: DateTime.now())
+            : null;
         _recordedThisGesture = true;
         _lastInkTime = DateTime.now();
       } else if (tool is Eraser) {
@@ -4796,19 +4842,72 @@ class EditorState extends State<Editor> {
     return erased;
   }
 
-  /// Selects what a pen loop was drawn around, see [Stows.circleToLasso].
-  /// Returns whether it did, and so the loop isn't kept as ink.
-  bool _lassoFromLoop(Stroke loop, EditorPage page) {
-    final points = loop.centerPoints;
+  /// Whether [points] go round and end near where they began, long enough
+  /// to be drawn round something: [_lassoFromLoop]'s first check, cheap
+  /// enough for every lift.
+  @visibleForTesting
+  static bool isClosedLoop(List<Offset> points) {
     if (points.length < 12) return false;
     var length = 0.0;
     for (int i = 1; i < points.length; i++) {
       length += (points[i] - points[i - 1]).distance;
     }
     if (length < 150) return false;
-    if ((points.first - points.last).distance > max(30.0, length * 0.12)) {
+    return (points.first - points.last).distance <= max(30.0, length * 0.12);
+  }
+
+  /// How soon after a loop is drawn holding the pen on it lassoes
+  /// ([Stows.holdLoopToLasso]).
+  static const loopHoldWindow = Duration(milliseconds: 1500);
+
+  /// The last loop the pen drew ([isClosedLoop]), and the change that added it.
+  ({Stroke stroke, HistoricAdd item, EditorPage page, DateTime at})? _lastLoop;
+
+  /// Whether the press that started at [pressedAt] came soon enough after
+  /// the loop drawn at [loopAt] to lasso with it.
+  @visibleForTesting
+  static bool inLoopHoldWindow(DateTime loopAt, DateTime pressedAt) {
+    final since = pressedAt.difference(loopAt);
+    return !since.isNegative && since <= loopHoldWindow;
+  }
+
+  /// The pen held on the loop it just drew round some ink: the loop goes
+  /// and what it went round is selected, as if drawn with the lasso. False,
+  /// with nothing changed, if this hold isn't that.
+  bool _lassoFromHeldLoop(EditorPage page, Offset position) {
+    final loop = _lastLoop;
+    if (loop == null ||
+        loop.page != page ||
+        !inLoopHoldWindow(loop.at, _tapDownTime) ||
+        // undone, or something else done since
+        !identical(history.savePoint.last, loop.item) ||
+        !page.strokes.contains(loop.stroke)) {
       return false;
     }
+    final reach = max(
+      loop.stroke.options.size,
+      16 / _transformationController.value.approxScale,
+    );
+    if (!loop.stroke.touchedBy(position, position, reach)) return false;
+    _lastLoop = null;
+    page.strokes.remove(loop.stroke);
+    history.removeAccidentalStroke();
+    if (_lassoFromLoop(loop.stroke, page)) {
+      autosaveAfterDelay();
+      return true;
+    }
+    // nothing in it to pick: it stays the ink it was
+    page.insertStroke(loop.stroke);
+    history.recordChange(loop.item);
+    page.redrawStrokes();
+    return false;
+  }
+
+  /// Selects what a pen loop was drawn around, see [Stows.circleToLasso].
+  /// Returns whether it did, and so the loop isn't kept as ink.
+  bool _lassoFromLoop(Stroke loop, EditorPage page) {
+    final points = loop.centerPoints;
+    if (!isClosedLoop(points)) return false;
     final path = Path()..addPolygon(points, true);
     final bounds = path.getBounds();
     bool inside(Offset p) => bounds.contains(p) && path.contains(p);

@@ -14,6 +14,7 @@ import 'package:badnotes/components/canvas/shape_style.dart';
 import 'package:badnotes/components/canvas/image/editor_image.dart';
 import 'package:badnotes/data/editor/page.dart';
 import 'package:badnotes/data/extensions/color_extensions.dart';
+import 'package:badnotes/data/prefs.dart';
 import 'package:badnotes/data/tools/eraser.dart';
 import 'package:badnotes/data/tools/laser_pointer.dart';
 import 'package:badnotes/data/tools/pen.dart';
@@ -1730,8 +1731,39 @@ class CurrentStrokePainter extends CanvasPainter {
     for (final stroke in page.replayPartial) {
       _drawCurrentStroke(canvas, stroke);
     }
-    _drawCurrentStroke(canvas, _liveStroke);
+    final live = _liveStroke;
+    _drawCurrentStroke(canvas, live);
+    if (live != null && stows.predictPen.value) _drawPredictedTail(canvas, live);
     _drawEraserRing(canvas);
+  }
+
+  /// A short line where the pen is likely going ([Pen.predictTail]), fading
+  /// out from the ink's end: hides a frame of lag on a fast line, and on a
+  /// turn the wrong guess is faint and gone the next frame.
+  void _drawPredictedTail(Canvas canvas, Stroke stroke) {
+    if (stroke.inkLine != .solid || stroke.length < 2) return;
+    final tail = Pen.predictTail(Pen.recentSamples, zoom: currentScale);
+    if (tail == null) return;
+    final (from, to) = tail;
+    final color = stroke.color.withInversion(invert);
+    // about as wide as the line ends (perfect_freehand's radius)
+    final pressure = Pen.lastPressure ?? 0.5;
+    final width =
+        stroke.options.size *
+        (1 - stroke.options.thinning * (1 - 2 * pressure)).clamp(0.2, 1.0);
+    canvas.drawLine(
+      from,
+      to,
+      Paint()
+        // flat where it starts: a round end over the ink's own would show
+        // darker there on see-through ink
+        ..strokeCap = StrokeCap.butt
+        ..strokeWidth = width
+        ..shader = ui.Gradient.linear(from, to, [
+          color.withValues(alpha: color.a * 0.85),
+          color.withValues(alpha: 0),
+        ]),
+    );
   }
 
   /// A round marker showing what the eraser covers, the same size on screen

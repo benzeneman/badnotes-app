@@ -1015,7 +1015,13 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                           ? CanvasGestureDetector._boardMinScale
                           : CanvasGestureDetector.kMinScale),
                   maxScale: zoomLockedValue ?? CanvasGestureDetector.kMaxScale,
-                  panEnabled: widget.scrollWithFinger || !singleFingerPanLock,
+                  // with finger drawing off (a stylus writes) one finger
+                  // scrolls unless that's turned off: two always do
+                  panEnabled:
+                      widget.scrollWithFinger ||
+                      (!singleFingerPanLock &&
+                          (stows.allowOneFingerPan.value ||
+                              stows.editorFingerDrawing.value)),
                   // sideways, a page only moves along one direction at a time,
                   // instead of the whole row wobbling with the finger
                   panAxis: !widget.board && (axisAlignedPanLock || horizontal)

@@ -138,6 +138,7 @@ class Pen extends Tool {
           ..steadyLine = toolId == .ballpointPen
           ..steady2 = true
           ..inkLine = inkLine;
+    recentSamples.clear();
     onDragUpdate(position, pressure);
   }
 
@@ -286,7 +287,58 @@ class Pen extends Tool {
     return (0.5 + (pressure - 0.5) * amount).clamp(0.0, 1.0);
   }
 
-  void onDragUpdate(Offset position, double? pressure) {
+  /// The pen's last few positions with when they were, for [predictTail].
+  /// Only for pens whose line can run on ahead ([_predicts]).
+  static final recentSamples = <(Offset, Duration)>[];
+
+  static const _gap = Duration(milliseconds: 40);
+
+  /// The pressure the line was last drawn with, for the width of its tail.
+  static double? lastPressure;
+
+  static bool _predicts(ToolId tool) => switch (tool) {
+    .fountainPen || .ballpointPen || .brushPen || .calligraphyPen || .pencil =>
+      true,
+    _ => false,
+  };
+
+  /// Where the pen is likely to be about a frame from now: a short line from
+  /// the last [samples] position on, to draw fading out ahead of the ink
+  /// ([CurrentStrokePainter]). It is never part of the stroke, so never
+  /// saved, and is worked out afresh every frame. Null when the pen is slow,
+  /// still or has just started. [zoom] keeps it to [maxScreenLength] screen
+  /// pixels.
+  ///
+  /// The old guess was put into the line itself: on every turn the ink
+  /// overshot and pulled back. This one fades, is a frame long at most, and
+  /// is replaced, not taken back.
+  static (Offset, Offset)? predictTail(
+    List<(Offset, Duration)> samples, {
+    required double zoom,
+    double maxScreenLength = 12,
+  }) {
+    if (samples.length < 3 || zoom <= 0) return null;
+    final (last, lastTime) = samples.last;
+    // the speed over about the last 25 ms: steadier than the last step alone
+    var i = samples.length - 2;
+    while (i > 0 && lastTime - samples[i].$2 < const Duration(milliseconds: 25)) {
+      i--;
+    }
+    final (from, fromTime) = samples[i];
+    final ms = (lastTime - fromTime).inMicroseconds / 1000;
+    if (ms <= 0) return null;
+    final velocity = (last - from) / ms; // page units a millisecond
+    final screenSpeed = velocity.distance * zoom;
+    // slower than 0.15 px/ms (150 px/s) shows no lag worth guessing at
+    if (screenSpeed < 0.15) return null;
+    // one 90 Hz frame ahead, never longer than [maxScreenLength] on screen
+    var ahead = velocity * 11;
+    final most = maxScreenLength / zoom;
+    if (ahead.distance > most) ahead = ahead / ahead.distance * most;
+    return (last, last + ahead);
+  }
+
+  void onDragUpdate(Offset position, double? pressure, {Duration? time}) {
     // a faint graze doesn't draw: the stroke only starts once the pen
     // presses hard enough, and an empty stroke is dropped when it lifts
     if (PressureCurve.tooLight(pressure)) return;
@@ -303,6 +355,15 @@ class Pen extends Tool {
       return;
     }
     currentStroke?.addPoint(position, _adjustedPressure(pressure));
+    lastPressure = pressureEnabled ? _adjustedPressure(pressure) : null;
+    if (time != null && _predicts(toolId)) {
+      // a gap means the pen paused: the speed starts afresh
+      if (recentSamples.isNotEmpty && time - recentSamples.last.$2 > _gap) {
+        recentSamples.clear();
+      }
+      recentSamples.add((position, time));
+      if (recentSamples.length > 8) recentSamples.removeAt(0);
+    }
     if (!stows.penReduceLatency.value) return;
     // The ink reaches right to the pen, where the stabilized line would run
     // a little behind it; taken back when the pen lifts. It used to guess on
@@ -319,6 +380,7 @@ class Pen extends Tool {
   Stroke? onDragEnd() {
     final stroke = currentStroke;
     currentStroke = null;
+    recentSamples.clear();
     if (stroke == null) return null;
 
     return stroke
