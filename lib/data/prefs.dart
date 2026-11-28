@@ -526,8 +526,7 @@ class Stows {
   // Eraser and lasso
   // ---------------------------------------------------------------------
 
-  /// The eraser's kind: 0 (and the old 1) standard, the default; 2 whole
-  /// stroke; 3 precision. See `Eraser.type`.
+  /// The eraser's kind as an `EraserType` index; 0 (precise) by default.
   final eraserType = _plain('eraserType', 0);
 
   /// The eraser's radius, in screen pixels.
