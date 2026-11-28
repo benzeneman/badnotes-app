@@ -537,6 +537,19 @@ class EditorState extends State<Editor> {
     if (widget.customTitle == null) NoteTabs.open(coreInfo.filePath);
 
     if (widget.pdfPath case final pdf?) await importPdfFromFilePath(pdf);
+    // typed and PDF text (a PDF just imported too) searchable at once
+    _indexText();
+  }
+
+  void _indexText() {
+    if (!mounted || coreInfo.readOnly) return;
+    unawaited(
+      HandwritingOcr.indexNote(
+        coreInfo.filePath,
+        coreInfo.pages,
+        handwriting: false,
+      ),
+    );
   }
 
   /// Completes once the page opening this editor has finished sliding in, or
@@ -7090,7 +7103,9 @@ class EditorState extends State<Editor> {
       allowedExtensions: ['pdf'],
     );
     if (picked == null) return false;
-    return importPdfFromFilePath(picked.path!);
+    final imported = await importPdfFromFilePath(picked.path!);
+    _indexText();
+    return imported;
   }
 
   /// Adds every page of the pdf at [path] as a page of the note, each with

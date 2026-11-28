@@ -580,6 +580,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     if (zoom != _lastScale) {
       _lastScale = zoom;
       InkCache.markZooming();
+      // the ink is drawn sharp at any zoom until the fingers lift
+      if (InteractiveCanvasViewer.pinching) InkCache.pinchZoom.value = true;
     }
     _sharpenAfterZoom(widget._transformationController.value.approxScale);
     if (widget.board) return;
@@ -738,13 +740,18 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   void _sharpenAfterZoom(double scale) {
     final built = _builtScale ??= scale;
     if ((scale - built).abs() < 0.001) return;
+    _sharpenTimer?.cancel();
+    // Not while fingers are down: every page built again in the middle of a
+    // pinch (and its PDF drawn again) made it jump. The ink stays sharp
+    // meanwhile ([InkCache.pinchZoom]); the pages are built for the new zoom
+    // once the fingers lift, in onInteractionEnd.
+    if (InteractiveCanvasViewer.fingersDown) return;
     void sharpen() {
       if (!mounted) return;
       _builtScale = widget._transformationController.value.approxScale;
       if (_pageCache.isNotEmpty) setState(_pageCache.clear);
     }
 
-    _sharpenTimer?.cancel();
     if (scale / built > 1.35) return sharpen();
     _sharpenTimer = Timer(const Duration(milliseconds: 140), sharpen);
   }
@@ -1041,6 +1048,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                       ? null
                       : _topOverscroll,
                   onInteractionEnd: (details) {
+                    InkCache.pinchZoom.value = false;
                     widget.onInteractionEnd?.call(details);
                     _releaseOverscroll();
                     _settle();
@@ -1177,6 +1185,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   @override
   void dispose() {
     _sharpenTimer?.cancel();
+    InkCache.pinchZoom.value = false;
     CanvasTransformCache.add(
       widget.filePath,
       widget._transformationController.value,

@@ -10,6 +10,7 @@ import 'package:google_mlkit_digital_ink_recognition/google_mlkit_digital_ink_re
 import 'package:logging/logging.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/canvas/image/editor_image.dart';
+import 'package:badnotes/components/editor/sticky_note_dialog.dart';
 import 'package:badnotes/data/editor/editor_core_info.dart';
 import 'package:badnotes/data/editor/page.dart';
 import 'package:badnotes/data/file_manager/file_manager.dart';
@@ -56,11 +57,16 @@ class OcrPage {
     this.lines = const [],
     this.typed = '',
     this.pdf = '',
+    this.pdfOf,
   });
 
   final String key;
   final List<OcrLine> lines;
   final String typed, pdf;
+
+  /// Which PDF pages [pdf] was read from (see [HandwritingOcr.pdfSignature]),
+  /// or null if not read yet. Read again when the page's PDF changes.
+  final String? pdfOf;
 
   /// The best reading of each line, one line each: what's shown.
   String get handwriting => [
@@ -98,6 +104,7 @@ class OcrPage {
     if (lines.isNotEmpty) 'h': [for (final l in lines) l.toJson()],
     if (typed.isNotEmpty) 'x': typed,
     if (pdf.isNotEmpty) 'p': pdf,
+    if (pdfOf != null) 'pf': pdfOf,
   };
 
   static OcrPage fromJson(Object? json) {
@@ -109,6 +116,8 @@ class OcrPage {
       ],
       typed: '${json['x'] ?? ''}',
       pdf: '${json['p'] ?? ''}',
+      // older indexes didn't say: read again once
+      pdfOf: json['pf'] as String?,
     );
   }
 }
@@ -401,15 +410,30 @@ abstract class HandwritingOcr {
   static final _indexing = <String>{};
 
   /// Reads the note's pages that changed since it was last read, and saves
-  /// what's written on them. Typed text is always taken afresh.
-  static Future<void> indexNote(String notePath, List<EditorPage> pages) async {
+  /// what's written on them. Typed text (the page's and its text boxes') is
+  /// always taken afresh, PDF text once. Without [handwriting] no
+  /// handwriting is read (no model, or just opened): typed and PDF text are
+  /// saved anyway, and changed pages keep their old key to be read later.
+  static Future<void> indexNote(
+    String notePath,
+    List<EditorPage> pages, {
+    bool handwriting = true,
+  }) async {
     if (!_indexing.add(notePath)) return;
     try {
       final old = readPages(notePath);
-      // read now: a closing note's pages are let go of while this runs
-      final typedTexts = [
-        for (final page in pages)
-          page.quill.controller.document.toPlainText().trim(),
+      // started now: a closing note's pages and PDFs are let go of while
+      // this runs
+      final typedTexts = [for (final page in pages) typedTextOf(page)];
+      final pdfOf = [for (final page in pages) pdfSignature(page)];
+      final pdfTexts = [
+        for (final (i, page) in pages.indexed)
+          if (pdfOf[i].isEmpty)
+            Future.value('')
+          else if (old.elementAtOrNull(i) case final o? when o.pdfOf == pdfOf[i])
+            Future.value(o.pdf)
+          else
+            _pdfText(page),
       ];
       final keys = [for (final page in pages) _keyOf(page)];
       final writing = [
@@ -419,9 +443,24 @@ abstract class HandwritingOcr {
       for (final (i, page) in pages.indexed) {
         final key = keys[i];
         final before = i < old.length ? old[i] : null;
-        final typed = typedTexts[i];
+        final typed = await typedTexts[i];
+        final pdf = await pdfTexts[i];
+        OcrPage keep(String key, List<OcrLine> lines) => OcrPage(
+          key: key,
+          lines: lines,
+          typed: typed,
+          pdf: pdf ?? before?.pdf ?? '',
+          pdfOf: pdf == null ? null : pdfOf[i],
+        );
         if (before != null && before.key == key) {
-          out.add(OcrPage(key: key, lines: before.lines, typed: typed, pdf: before.pdf));
+          out.add(keep(key, before.lines));
+          continue;
+        }
+        if (!handwriting) {
+          // nothing to read, or read later: the old key no longer matches
+          out.add(writing[i].isEmpty
+              ? keep(key, const [])
+              : keep(before?.key ?? '', before?.lines ?? const []));
           continue;
         }
         final lines = groupIntoLines(writing[i]);
@@ -449,18 +488,24 @@ abstract class HandwritingOcr {
             }
           }
         }
-        out.add(OcrPage(
-          // not read (no model yet): no key, so it's read again next time
-          key: readAny || lines.isEmpty ? key : '',
-          lines: read,
-          typed: typed,
-          pdf: before?.pdf ?? await _pdfText(page),
-        ));
+        // not read (no model yet): no key, so it's read again next time
+        out.add(keep(readAny || lines.isEmpty ? key : '', read));
+      }
+      // a new, empty note just opened: no index file for nothing
+      if (!handwriting &&
+          old.isEmpty &&
+          out.every((p) => p.searchText.trim().isEmpty)) {
+        return;
       }
       // kept on this device only: it's made again from the note anywhere
-      await FileManager.getFile(_indexPath(notePath)).writeAsString(
-        jsonEncode({'v': 1, 'pages': [for (final p in out) p.toJson()]}),
-      );
+      final file = FileManager.getFile(_indexPath(notePath));
+      final json = jsonEncode({
+        'v': indexVersion,
+        'pages': [for (final p in out) p.toJson()],
+      });
+      // unchanged (a note opened and left): search needn't read it again
+      if (file.existsSync() && await file.readAsString() == json) return;
+      await file.writeAsString(json);
       written.value++;
     } catch (e) {
       log.warning('Could not index $notePath', e);
@@ -469,15 +514,57 @@ abstract class HandwritingOcr {
     }
   }
 
-  static Future<String> _pdfText(EditorPage page) async {
-    final texts = <String>[];
-    for (final pdf in [?page.backgroundImage, ...page.images]) {
-      if (pdf is! PdfEditorImage) continue;
+  /// 2: typed text has text boxes, `p` is saved once the PDF is read.
+  static const indexVersion = 2;
+
+  /// The PDF pages on [page], empty if none: its index entry's PDF text is
+  /// read again when this changes (a page inserted before it, another PDF).
+  static String pdfSignature(EditorPage page) => [
+    for (final pdf in [?page.backgroundImage, ...page.images])
+      if (pdf is PdfEditorImage)
+        '${pdf.pdfPage}:${pdf.naturalSize.width.round()}'
+            'x${pdf.naturalSize.height.round()}',
+  ].join(',');
+
+  /// The text of the page's PDF, or null if it couldn't be read (tried
+  /// again next time). Its loads start before the first await.
+  static Future<String?> _pdfText(EditorPage page) async {
+    final loads = [
+      for (final pdf in [?page.backgroundImage, ...page.images])
+        if (pdf is PdfEditorImage) pdf.loadText(),
+    ];
+    try {
+      return (await Future.wait(loads)).join(' ').trim();
+    } catch (e) {
+      log.warning('Could not read pdf text', e);
+      return null;
+    }
+  }
+
+  /// The page's typed text: its own text and every text box's and sticky
+  /// note's. Its files are read from before the first await.
+  static Future<String> typedTextOf(EditorPage page) async {
+    final boxes = [
+      for (final image in page.images)
+        if (image is SvgEditorImage) image.fileBytes(),
+    ];
+    final texts = [page.quill.controller.document.toPlainText().trim()];
+    for (final bytes in boxes) {
       try {
-        texts.add(await pdf.loadText());
+        final svg = utf8.decode(await bytes ?? const [], allowMalformed: true);
+        if (!svg.contains('<!--badnotes-')) continue;
+        texts.add(stickyNoteFromSvg(svg)?.text.trim() ?? '');
       } catch (_) {}
     }
-    return texts.join(' ');
+    return texts.where((t) => t.isNotEmpty).join('\n');
+  }
+
+  static int _versionOf(String json) {
+    try {
+      return ((jsonDecode(json) as Map)['v'] as num?)?.toInt() ?? 0;
+    } catch (_) {
+      return 0;
+    }
   }
 
   /// Ticks when a note's index is saved, so search reads it again.
@@ -496,8 +583,15 @@ abstract class HandwritingOcr {
     if (_backfilling) return;
     _backfilling = true;
     try {
+      // without a model (offline the first time, or no ML Kit here) typed
+      // and PDF text are still indexed
+      var handwriting = true;
       for (final language in chosenLanguages) {
-        if (!await ensureModel(language)) return;
+        try {
+          if (!await ensureModel(language)) handwriting = false;
+        } catch (_) {
+          handwriting = false;
+        }
       }
       final notes = [
         for (final f in await FileManager.getAllFiles())
@@ -510,13 +604,15 @@ abstract class HandwritingOcr {
         if (!note.existsSync()) continue;
         if (index.existsSync() &&
             !index.lastModifiedSync().isBefore(note.lastModifiedSync()) &&
+            _versionOf(index.readAsStringSync()) >= indexVersion &&
             // pages that couldn't be read (no model then) have no key
-            readPages(path).every((page) => page.key.isNotEmpty)) {
+            (!handwriting ||
+                readPages(path).every((page) => page.key.isNotEmpty))) {
           continue;
         }
         try {
           final info = await EditorCoreInfo.loadFromFilePath(path);
-          await indexNote(path, info.pages);
+          await indexNote(path, info.pages, handwriting: handwriting);
           info.dispose();
         } catch (e) {
           log.warning('Could not read $path for search', e);
@@ -592,4 +688,3 @@ Future<bool> showHandwritingLanguages(BuildContext context) async {
   stows.handwritingLanguages.value = chosen.join(',');
   return true;
 }
-

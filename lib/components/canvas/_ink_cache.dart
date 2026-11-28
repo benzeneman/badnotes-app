@@ -76,6 +76,15 @@ class InkCache {
     });
   }
 
+  /// Whether two fingers are zooming the pages: from the first change of zoom
+  /// they make until they lift. Pages draw the ink on screen as it is
+  /// meanwhile, sharp at any zoom, instead of their images stretched.
+  static final pinchZoom = ValueNotifier(false);
+
+  /// Where the last paint drew the ink as it is for [pinchZoom]: once the
+  /// part of the page on screen goes past it, it's painted again.
+  Rect? sharpArea;
+
   /// Ticks when the zoom stops changing, for pages to paint the tiles for it.
   static final _zoomStopped = ValueNotifier(0);
   static ValueListenable<int> get zoomStopped => _zoomStopped;
@@ -355,7 +364,15 @@ class InkCache {
   }
 
   void _visibleChanged() {
-    if (_tiled && _visible?.value != null) viewMoved.value++;
+    final visible = _visible?.value;
+    if (visible == null) return;
+    final sharp = sharpArea;
+    if (_tiled ||
+        (sharp != null &&
+            pinchZoom.value &&
+            sharp.expandToInclude(visible) != sharp)) {
+      viewMoved.value++;
+    }
   }
 
   /// Pixels across a tile.

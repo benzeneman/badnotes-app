@@ -145,7 +145,7 @@ class CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (paintInk) _paintInk(canvas, size);
+    if (paintInk) _paintInkWhileZooming(canvas, size);
     if (!paintOverlays) return;
     for (final stroke in laserStrokes) _drawLaserStroke(canvas, stroke);
     // the stroke being drawn lives in [CurrentStrokePainter] so finished
@@ -155,6 +155,46 @@ class CanvasPainter extends CustomPainter {
     }
     _drawPageIndicator(canvas, size);
     _drawSearchHighlights(canvas, size);
+  }
+
+  /// Where the ink is drawn as it is, while [_paintInkWhileZooming] does.
+  static Rect? _directArea;
+
+  /// The ink, and while two fingers zoom ([InkCache.pinchZoom]) the ink on
+  /// and around the screen as it is, not from [InkCache]'s images. The page
+  /// isn't painted again during a pinch, only shown bigger or smaller: an
+  /// image made for the zoom the pinch began at was stretched, blurry, but
+  /// the strokes themselves (triangles, see [Stroke.inkVertices]) are drawn
+  /// sharp at whatever zoom they're shown. The rest of the page, which only
+  /// comes into view zoomed out, is still drawn from the images, shrunk.
+  void _paintInkWhileZooming(Canvas canvas, Size size) {
+    final cache = inkCache;
+    final visible = page.visibleArea.value;
+    Rect? area;
+    if (cache != null && InkCache.pinchZoom.value && visible != null) {
+      // room to zoom out to half and move about without painting again
+      area = visible
+          .inflate(max(visible.width, visible.height) / 2)
+          .intersect(Offset.zero & size);
+      if (area.isEmpty || !_quickToDraw(area)) area = null;
+    }
+    cache?.sharpArea = area;
+    if (area == null) return _paintInk(canvas, size);
+    if (area != Offset.zero & size) {
+      canvas.save();
+      canvas.clipRect(area, clipOp: ui.ClipOp.difference);
+      _paintInk(canvas, size);
+      canvas.restore();
+    }
+    canvas.save();
+    canvas.clipRect(area);
+    _directArea = area;
+    try {
+      _paintInk(canvas, size);
+    } finally {
+      _directArea = null;
+      canvas.restore();
+    }
   }
 
   void _drawSearchHighlights(Canvas canvas, Size size) {
@@ -259,7 +299,8 @@ class CanvasPainter extends CustomPainter {
     }
 
     final selected = currentSelection?.strokes;
-    final cache = inkCache;
+    final direct = _directArea;
+    final cache = direct == null ? inkCache : null;
     // Selected ink is tinted and moves on every frame of a drag: the rest
     // stays in the images, and the selection is drawn over them.
     final selectedSet = selected == null || selected.isEmpty
@@ -282,7 +323,8 @@ class CanvasPainter extends CustomPainter {
       for (final stroke in strokes)
         if (_isShown(stroke) &&
             !apart.contains(stroke) &&
-            !(selectedSet?.contains(stroke) ?? false))
+            !(selectedSet?.contains(stroke) ?? false) &&
+            (direct == null || InkCache.strokeArea(stroke).overlaps(direct)))
           stroke,
     ], page.size);
     // the first three layers are kept as images; any more (pen and

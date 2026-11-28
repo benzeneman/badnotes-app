@@ -1419,6 +1419,7 @@ void main() {
   _penGestures();
   _zoomFeel();
   _heavyNote();
+  _staggeredPinch();
 }
 
 /// Pinch zoom the way a hand does it: at a corner of the page, in, out past
@@ -1570,6 +1571,112 @@ void _heavyNote() {
     await tester.pump(const Duration(seconds: 6));
     expect(scrolledTo, greaterThan(800), reason: 'it scrolled');
     expect(jump, lessThan(40), reason: 'the page stays under the fingers');
+  });
+}
+
+/// A pinch as a hand starts one: a finger down and scrolling, the second
+/// landing a moment later. Its landing ended Flutter's gesture and started it
+/// again: the page was moved into view, snapped to 100% and every page built
+/// again right as the zoom began, then built again mid-pinch to sharpen the
+/// ink. Now nothing is built until the fingers lift, and the point of the
+/// page between the fingers stays there.
+void _staggeredPinch() {
+  testWidgets('pinch with the second finger landing late: no page built '
+      'again, the page stays under the fingers', (tester) async {
+    final left = File(
+      '$tmpDir/badnotes-test-docs/BadNotes/scenario-stagger.sbn2',
+    );
+    if (left.existsSync()) left.deleteSync();
+    final s = await _Session.open(tester, 'stagger');
+    s.tool = Pen.currentBallpointPen;
+    for (int i = 0; i < 6; i++) {
+      await s.draw(_cursive(Offset(30, 40 + i * 70.0), width: 330, seed: i));
+    }
+    // sideways, as in the zoom scenario: the page is taller than the view
+    tester.view.physicalSize = const Size(2560, 1600);
+    tester.view.devicePixelRatio = 2;
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    final controller = tester
+        .widget<InteractiveCanvasViewer>(find.byType(InteractiveCanvasViewer))
+        .transformationController!;
+    final viewer = tester.getRect(find.byType(InteractiveCanvasViewer));
+    Offset toScene(Offset screen) =>
+        controller.toScene(screen - viewer.topLeft);
+    Offset toScreen(Offset scene) =>
+        MatrixUtils.transformPoint(controller.value, scene) + viewer.topLeft;
+    InnerCanvas page() =>
+        tester.widget<InnerCanvas>(find.byType(InnerCanvas).first);
+
+    final at = viewer.center;
+    var aAt = at - const Offset(60, -48);
+    final a = await tester.createGesture(kind: PointerDeviceKind.touch);
+    await a.down(aAt);
+    await tester.pump(const Duration(milliseconds: 16));
+    // the first finger scrolls on its own a little
+    for (int i = 0; i < 4; i++) {
+      aAt += const Offset(0, -12);
+      await a.moveBy(const Offset(0, -12));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    for (int i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    final built = page();
+
+    var bAt = at + const Offset(60, 0);
+    final b = await tester.createGesture(kind: PointerDeviceKind.touch);
+    await b.down(bAt);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(
+      identical(page(), built),
+      isTrue,
+      reason: 'the second finger landing builds no page again',
+    );
+
+    // the page point between the fingers once they both move
+    final under = toScene((aAt + const Offset(-5, 0) + bAt) / 2);
+    final frames = <int>[];
+    var drift = 0.0;
+    for (int step = 0; step < 30; step++) {
+      aAt += const Offset(-5, 0);
+      bAt += const Offset(5, 0);
+      await a.moveBy(const Offset(-5, 0));
+      await b.moveBy(const Offset(5, 0));
+      final frame = Stopwatch()..start();
+      await tester.pump(const Duration(milliseconds: 11));
+      frames.add(frame.elapsedMicroseconds);
+      drift = max(drift, (toScreen(under) - (aAt + bAt) / 2).distance);
+      expect(
+        identical(page(), built),
+        isTrue,
+        reason: 'no page built again mid-pinch (step $step)',
+      );
+    }
+    final zoomed = controller.value.getMaxScaleOnAxis();
+    await a.up();
+    await b.up();
+    for (int i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    frames.sort();
+    _timings
+      ..add(
+        'staggered pinch: ${frames.length} frames, p50 '
+        '${(frames[frames.length ~/ 2] / 1000).toStringAsFixed(1)} ms, max '
+        '${(frames.last / 1000).toStringAsFixed(1)} ms',
+      )
+      ..add(
+        'staggered pinch: zoom ${zoomed.toStringAsFixed(2)}, page point '
+        'left the fingers by up to ${drift.toStringAsFixed(2)} px',
+      );
+    expect(zoomed, greaterThan(1.5), reason: 'it zoomed');
+    expect(drift, lessThan(1), reason: 'the page stays under the fingers');
+    // once they lift, the pages are built for the new zoom, sharp
+    expect(identical(page(), built), isFalse);
+    expect(page().currentScale, closeTo(zoomed, 0.01));
+    await s.shot('stagger_after');
+    // the zoom level shown fades after 5 s
+    await tester.pump(const Duration(seconds: 6));
   });
 }
 
