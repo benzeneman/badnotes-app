@@ -77,6 +77,19 @@ class BoardStroke {
     return path;
   }
 
+  /// Whether this line never goes further than half its width from where
+  /// it started: a tap, drawn as a dot.
+  @visibleForTesting
+  bool get isDot {
+    final p = points;
+    for (int i = 3; i < p.length; i += 3) {
+      if ((Offset(p[i], p[i + 1]) - Offset(p[0], p[1])).distance > size / 2) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   Path _makePath(double width) {
     final p = points;
     if (tool == QuickTool.highlighter) {
@@ -86,6 +99,16 @@ class BoardStroke {
       }
       if (p.length == 3) path.lineTo(p[0] * width + 0.1, p[1] * width);
       return path;
+    }
+    // a tap: perfect_freehand makes a speck (or nothing) of a line this
+    // short, so it's a round dot of the pen's width, as in the editor
+    if (isDot) {
+      return Path()..addOval(
+        Rect.fromCircle(
+          center: Offset(p[0] * width, p[1] * width),
+          radius: size * width / 2,
+        ),
+      );
     }
     final outline = getStroke(
       [

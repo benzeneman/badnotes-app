@@ -812,8 +812,12 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// Tells [CanvasGestureDetector.onStylusButtonChanged] when the pen's
   /// side button, or its eraser end, changes. Only changes are passed on.
   void _detectStylusButton(PointerEvent event) {
+    // Either side button, as a bit: Android reports the pen's barrel button
+    // as the primary (0x02) or the secondary (0x04) stylus button, and a
+    // pen on the glass adds the contact bit, so `==` missed it.
     final isDown =
-        event.buttons == kSecondaryButton || event.kind == .invertedStylus;
+        event.buttons & (kPrimaryStylusButton | kSecondaryStylusButton) != 0 ||
+        event.kind == .invertedStylus;
     if (stylusButtonWasPressed == isDown) return;
     stylusButtonWasPressed = isDown;
     widget.onStylusButtonChanged(isDown);

@@ -230,6 +230,40 @@ class PdfEditorImage extends EditorImage {
     return opened.future;
   }
 
+  /// The page, drawn already: set on the copy [drawnAhead] makes.
+  ui.Image? _drawn;
+
+  /// A copy of this page that shows it drawn [width] pixels wide at once,
+  /// for a picture of the note (a thumbnail, an export): [PdfPageView] draws
+  /// a moment after it's built, too late for the picture, which then had a
+  /// blank white page under the ink. Null if the PDF can't be drawn.
+  /// Dispose the copy afterwards.
+  Future<PdfEditorImage?> drawnAhead(double width) async {
+    try {
+      final document = await _openDocument();
+      final page = document.pages[pdfPage];
+      await page.ensureLoaded();
+      // no bigger than [PdfPageView] draws it
+      width = min(width, sqrt(_maxRenderPixels * page.width / page.height));
+      final drawn = await page.render(
+        fullWidth: width,
+        fullHeight: width * page.height / page.width,
+      );
+      if (drawn == null) return null;
+      try {
+        final twin = copy()..newImage = false;
+        // already open: the copy never opens it again
+        twin._pdfDocument.value = document;
+        return twin.._drawn = await drawn.createImage();
+      } finally {
+        drawn.dispose();
+      }
+    } catch (e) {
+      log.warning('drawnAhead: page $pdfPage not drawn: $e');
+      return null;
+    }
+  }
+
   /// An empty box of the page's size until the PDF is open, then the page.
   @override
   Widget buildImageWidget({
@@ -238,6 +272,18 @@ class PdfEditorImage extends EditorImage {
     required bool isBackground,
     required bool invert,
   }) {
+    if (_drawn case final drawn?) {
+      // laid out as [PdfPageView] lays out the page
+      return InvertWidget(
+        invert: invert || darkMode,
+        child: Center(
+          child: AspectRatio(
+            aspectRatio: drawn.width / drawn.height,
+            child: RawImage(image: drawn, fit: BoxFit.fill),
+          ),
+        ),
+      );
+    }
     return ValueListenableBuilder(
       valueListenable: _pdfDocument,
       builder: (context, document, _) => document == null
@@ -316,6 +362,8 @@ class PdfEditorImage extends EditorImage {
   /// Lets go of the PDF's bytes and stops listening for the document.
   @override
   void dispose() {
+    _drawn?.dispose();
+    _drawn = null;
     _pdfDocument.dispose();
     pdfBytes = null;
     super.dispose();

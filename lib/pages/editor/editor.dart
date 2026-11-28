@@ -329,6 +329,9 @@ class EditorState extends State<Editor> {
   /// [onStylusButtonChanged].
   Tool? _toolBeforeStylusButton;
 
+  /// Whether the pen's side button is held now.
+  var _stylusButtonHeld = false;
+
   /// Back to the tool from before the stylus button was held. A lasso
   /// selection made with the button stays, to be moved.
   void _restoreAfterStylusButton() {
@@ -3262,10 +3265,22 @@ class EditorState extends State<Editor> {
 
   void onDrawEnd(ScaleEndDetails details) {
     _inkingAt.value = null;
-    if (!LagRecorder.enabled) return _onDrawEnd(details);
-    final tool = _toolForLag;
-    LagRecorder.span('lift', () => _onDrawEnd(details));
-    LagRecorder.doing('after $tool', lasts: const Duration(seconds: 1));
+    if (!LagRecorder.enabled) {
+      _onDrawEnd(details);
+    } else {
+      final tool = _toolForLag;
+      LagRecorder.span('lift', () => _onDrawEnd(details));
+      LagRecorder.doing('after $tool', lasts: const Duration(seconds: 1));
+    }
+    // the pen's button was let go during the stroke: the tool from before
+    // comes back now that the stroke is done
+    if (!_stylusButtonHeld) {
+      stylusButtonWasPressed = false;
+      if (_toolBeforeStylusButton != null) {
+        _restoreAfterStylusButton();
+        if (mounted) setState(() {});
+      }
+    }
   }
 
   /// Whether the selection is being moved, turned or resized now.
@@ -3641,20 +3656,25 @@ class EditorState extends State<Editor> {
     isHovering = false;
   }
 
-  /// The pen's side button went down or up. Held while hovering, it swaps
-  /// in the tool picked for it in settings until it is let go; pressed
-  /// while writing, it only marks the stroke (see [stylusButtonWasPressed]).
+  /// The pen's side button went down or up. Held while hovering or as the
+  /// pen touches down, it swaps in the tool picked in settings until let go;
+  /// pressed while writing, it only marks the stroke (see [stylusButtonWasPressed]).
   void onStylusButtonChanged(bool buttonIsPressed) {
     stylusButtonWasPressed |= buttonIsPressed;
+    _stylusButtonHeld = buttonIsPressed;
 
-    if (!buttonIsPressed && _toolBeforeStylusButton != null) {
+    if (!buttonIsPressed) {
+      // The pen lifting says so before the stroke ends: the stroke ends
+      // with its own tool first, see [onDrawEnd].
+      if (InkCache.penDown || _toolBeforeStylusButton == null) return;
       _restoreAfterStylusButton();
       if (mounted) setState(() {});
       return;
     }
-    if (!isHovering) return;
-    if (buttonIsPressed) {
-      // held while hovering: the tool chosen in settings, until released
+    // held while hovering or as the pen touches down; mid-stroke it only
+    // marks the stroke
+    if (!InkCache.penDown) {
+      // the tool chosen in settings, until released
       final Tool tool = switch (stows.stylusButtonTool.value) {
         1 => Select.currentSelect,
         2 => Highlighter.currentHighlighter,

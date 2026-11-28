@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:badnotes/components/canvas/_circle_stroke.dart';
@@ -217,9 +218,10 @@ abstract class EditorExporter {
       rasterizeAllStrokes: rasterizeAllStrokes,
     );
     final loadedHere = await _loadPicturesOf(page);
+    final size = targetSize ?? page.size;
+    final drawnHere = await _drawPdfPagesAhead(page, size.width * pixelRatio);
 
     try {
-      final size = targetSize ?? page.size;
       // every slot points at the clone, so [pageIndex] finds it
       final view = coreInfo.copyWith(
         pages: List.filled(coreInfo.pages.length, page, growable: true),
@@ -241,8 +243,43 @@ abstract class EditorExporter {
       for (final picture in loadedHere) {
         unawaited(picture.loadOut());
       }
+      for (final twin in drawnHere) {
+        twin.dispose();
+      }
       page.disposeClonedData();
     }
+  }
+
+  /// Swaps the PDF pages on [page] (a clone) for copies drawn already,
+  /// [across] pixels for the page's width, and returns the copies. The
+  /// picture was taken before a PDF page had drawn itself: a thumbnail
+  /// with only the ink on a white page.
+  static Future<List<PdfEditorImage>> _drawPdfPagesAhead(
+    EditorPage page,
+    double across,
+  ) async {
+    final twins = <PdfEditorImage>[];
+    // [share]: how much of the page's width the picture takes
+    Future<EditorImage> drawn(EditorImage picture, double share) async {
+      if (picture is! PdfEditorImage) return picture;
+      final twin = await picture.drawnAhead(max(1, across * share));
+      if (twin == null) return picture;
+      twins.add(twin);
+      return twin;
+    }
+
+    if (page.backgroundImage case final background?) {
+      // a background fills the page
+      page.backgroundImage = await drawn(background, 1);
+    }
+    for (var i = 0; i < page.images.length; i++) {
+      final picture = page.images[i];
+      page.images[i] = await drawn(
+        picture,
+        picture.dstRect.width / page.size.width,
+      );
+    }
+    return twins;
   }
 
   /// Loads the pictures of [page] that are not in memory yet, waiting at
