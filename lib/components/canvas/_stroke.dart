@@ -442,24 +442,57 @@ class Stroke {
 
   Float32List _buildPencilGrain() {
     final line = _steadiedPoints();
+    final lineSrc = _steadiedSrc;
     if (line.isEmpty) {
       _grainDone = null;
+      _grainSrc = Int32List(0);
       return Float32List(0);
     }
     final cell = _pencilGrainCell;
     final radius = options.size / 2;
     const softFrom = 0.6, softTo = 1.1;
-    final across = (radius * softTo / cell).ceil();
+    final reach = radius * softTo;
+    final across = (reach / cell).ceil();
 
     var done = _grainDone;
     if (done != null && !done.fits(line, cell)) done = _grainDone = null;
     final grain = <double>[];
-    final seen = <(int, int)>{};
-    var doneSeen = done?.seen;
-    void touch(double px, double py, double distance, double pressure) {
-      final x = (px / cell).floor(), y = (py / cell).floor();
-      if (doneSeen != null && doneSeen.contains((x, y))) return;
-      if (!seen.add((x, y))) return;
+    final grainSrc = <int>[];
+    final taken = <(int, int)>{};
+    var doneTaken = done?.taken;
+
+    // A cut end ([_cutStart], [_cutEnd]) is flat, as the ink is: no grains
+    // past it, where the eraser went.
+    (double, double, double, double)? flat(PointVector at, PointVector from) {
+      final dx = at.x - from.x, dy = at.y - from.y;
+      if (dx == 0 && dy == 0) return null;
+      return (at.x, at.y, dx, dy);
+    }
+
+    final startCut = _cutStart && line.length >= 2
+        ? flat(line.first, line[1])
+        : null;
+    final endCut = _cutEnd && line.length >= 2
+        ? flat(line.last, line[line.length - 2])
+        : null;
+    final near2 = 4 * reach * reach;
+    bool past((double, double, double, double)? cut, double x, double y) {
+      if (cut == null) return false;
+      final (cx, cy, dx, dy) = cut;
+      final ox = x - cx, oy = y - cy;
+      return ox * dx + oy * dy > 0 && ox * ox + oy * oy < near2;
+    }
+
+    // Each square of paper is decided by itself: by how far its middle is
+    // from the line, and the pressure there. Walking the line in steps
+    // decided each square by whichever step reached it first, so the grains
+    // came out differently wherever the line started, as when the eraser
+    // cut it into pieces or the note was opened again.
+    void touch(int x, int y, double distance, double pressure, int src) {
+      if (doneTaken != null && doneTaken.contains((x, y))) return;
+      if (taken.contains((x, y))) return;
+      final cx = (x + 0.5) * cell, cy = (y + 0.5) * cell;
+      if (past(startCut, cx, cy) || past(endCut, cx, cy)) return;
       // single squares, plus larger patches: real paper isn't evenly rough
       final tooth =
           0.75 * _paperAt(x, y, 0) +
@@ -468,9 +501,11 @@ class Stroke {
           ? 1.0
           : (softTo - distance) / (softTo - softFrom);
       if (tooth < soft * (0.55 + 0.7 * pressure) * 0.56) {
+        taken.add((x, y));
         grain
           ..add((x + _paperAt(x, y, 2)) * cell)
           ..add((y + _paperAt(x, y, 3)) * cell);
+        grainSrc.add(src);
       }
     }
 
@@ -482,45 +517,53 @@ class Stroke {
       // a dot
       final center = line.first;
       final pressure = center.pressure ?? 0.5;
+      final x0 = (center.x / cell).floor(), y0 = (center.y / cell).floor();
       for (var i = -across; i <= across; i++) {
         for (var j = -across; j <= across; j++) {
-          touch(
-            center.x + i * cell,
-            center.y + j * cell,
-            sqrt(i * i + j * j) * cell / radius,
-            pressure,
-          );
+          final x = x0 + i, y = y0 + j;
+          final dx = (x + 0.5) * cell - center.x;
+          final dy = (y + 0.5) * cell - center.y;
+          touch(x, y, sqrt(dx * dx + dy * dy) / radius, pressure, 0);
         }
       }
+      _grainSrc = Int32List.fromList(grainSrc);
       return Float32List.fromList(grain);
     }
 
-    // Straight across the line, at steps of less than a grain's width along it:
-    // going over every square of paper near every point was far too slow to
-    // draw. The steps go by distance, as points can be far apart.
-    final step = cell * 0.75;
-    var at = done?.at ?? 0.0;
+    // The squares whose middle is within reach of each segment, a row at a
+    // time.
     var doneLength = done?.length ?? 0.0;
     void walk(int i) {
       final a = line[i - 1], b = line[i];
-      final segment = sqrt(a.distanceSquaredTo(b));
-      if (segment == 0 || !segment.isFinite) return;
-      final ux = (b.x - a.x) / segment, uy = (b.y - a.y) / segment;
-      final pressure = a.pressure ?? 0.5;
-      while (at < segment) {
-        final x = a.x + ux * at, y = a.y + uy * at;
-        for (var j = -across; j <= across; j++) {
-          final offset = j * cell;
-          touch(
-            x - uy * offset,
-            y + ux * offset,
-            offset.abs() / radius,
-            pressure,
-          );
-        }
-        at += step;
+      if (!a.x.isFinite || !a.y.isFinite || !b.x.isFinite || !b.y.isFinite) {
+        return;
       }
-      at -= segment;
+      final src = lineSrc == null || i - 1 >= lineSrc.length
+          ? i - 1
+          : lineSrc[i - 1];
+      final dx = b.x - a.x, dy = b.y - a.y;
+      final len2 = dx * dx + dy * dy;
+      final pa = a.pressure ?? 0.5, pb = b.pressure ?? pa;
+      final left = min(a.x, b.x) - reach, right = max(a.x, b.x) + reach;
+      final y0 = ((min(a.y, b.y) - reach) / cell - 0.5).ceil();
+      final y1 = ((max(a.y, b.y) + reach) / cell - 0.5).floor();
+      for (var y = y0; y <= y1; y++) {
+        final cy = (y + 0.5) * cell;
+        final span = capsuleSpan(left, cy, right, cy, a.x, a.y, b.x, b.y, reach);
+        if (span == null) continue;
+        final x0 = ((left + (right - left) * span.$1) / cell - 0.5).ceil();
+        final x1 = ((left + (right - left) * span.$2) / cell - 0.5).floor();
+        for (var x = x0; x <= x1; x++) {
+          final cx = (x + 0.5) * cell;
+          final ahead = (cx - a.x) * dx + (cy - a.y) * dy;
+          // behind its start is the segment before's, already looked at:
+          // only the line's first segment has a round start
+          if (i > 1 && ahead < 0) continue;
+          final t = len2 == 0 ? 0.0 : (ahead / len2).clamp(0.0, 1.0);
+          final ex = a.x + dx * t - cx, ey = a.y + dy * t - cy;
+          touch(x, y, sqrt(ex * ex + ey * ey) / radius, pa + (pb - pa) * t, src);
+        }
+      }
     }
 
     final from = (done?.segments ?? 0) + 1;
@@ -536,23 +579,35 @@ class Stroke {
       }
       done
         ..grain.addAll(grain)
-        ..seen.addAll(seen)
+        ..src.addAll(grainSrc)
+        ..taken.addAll(taken)
         ..segments = settled
-        ..at = at
         ..length = doneLength
         ..lastPoint = line[settled];
       grain.clear();
-      seen.clear();
-      doneSeen = done.seen;
+      grainSrc.clear();
+      taken.clear();
+      doneTaken = done.taken;
     }
     for (int i = max(from, settled + 1); i < line.length; i++) {
       walk(i);
     }
-    if (done == null) return Float32List.fromList(grain);
+    if (done == null) {
+      _grainSrc = Int32List.fromList(grainSrc);
+      return Float32List.fromList(grain);
+    }
+    _grainSrc = Int32List(done.src.length + grainSrc.length)
+      ..setAll(0, done.src)
+      ..setAll(done.src.length, grainSrc);
     return Float32List(done.grain.length + grain.length)
       ..setAll(0, done.grain)
       ..setAll(done.grain.length, grain);
   }
+
+  /// For each grain of [pencilGrain], the point of [points] the segment of
+  /// the line it belongs to starts at: the eraser keeps a piece's grains
+  /// from the stroke it was cut from.
+  Int32List? _grainSrc;
 
   /// Straight lines through the stroke's points, without any smoothing.
   /// Shapes and tape are drawn as this line with a pen of fixed width, which
@@ -629,8 +684,11 @@ class Stroke {
         : setting;
     final fastMove = max(options.size * 1.5, 2.0);
     final n = points.length;
-    var prev = _steadyFrom ?? Offset(points.first.x, points.first.y);
-    final out = <Offset?>[prev];
+    final first = Offset(points.first.x, points.first.y);
+    var prev = _steadyFrom ?? first;
+    // a piece the eraser cut begins at the cut, on the line it was cut from;
+    // from there on it's steadied as that line was ([_steadyFrom])
+    final out = <Offset?>[if (_cutStart) first else prev];
     for (int i = 1; i < n; i++) {
       final p = Offset(points[i].x, points[i].y);
       if (!p.isFinite) {
@@ -731,6 +789,10 @@ class Stroke {
   /// near zero, or the first light touch would make a dot vanish.
   @visibleForTesting
   List<double> get nibPressures {
+    // a piece the eraser cut has the widths of the line it was cut from
+    if (_widthsGiven case final given? when given.length == points.length) {
+      return given;
+    }
     final hasPressure =
         pressureEnabled && points.any((p) => p.pressure != null);
     if (nib2 && toolId == .fountainPen) return _fountainWidths(hasPressure);
@@ -1128,6 +1190,7 @@ class Stroke {
     if (offset == .zero) return;
 
     points.shift(offset);
+    _steadyFrom = _steadyFrom?.translate(offset.dx, offset.dy);
     _mapHoles((p) => p + offset, 1);
     _lowQualityPolygon?.shift(offset);
     _highQualityPolygon?.shift(offset);
@@ -1174,6 +1237,7 @@ class Stroke {
 
   /// Scales and rotates this stroke around [center]. Used by lasso resize/rotate.
   void transform(Offset center, double scale, double angle) {
+    _steadyFrom = null;
     _scaleWidth(scale);
     _mapHoles((p) => transformPoint(p, center, scale, angle), scale);
     for (int i = 0; i < points.length; i++) {
@@ -1258,6 +1322,8 @@ class Stroke {
   /// Gives this stroke the points, width and holes of [other], a copy of it
   /// from before or after it was reshaped, for undo and redo.
   void reshapeLike(Stroke other) {
+    _steadyFrom = other._steadyFrom;
+    _widthsGiven = other._widthsGiven;
     points
       ..clear()
       ..addAll(other.points);
@@ -1279,6 +1345,7 @@ class Stroke {
   void mapRect(Rect from, Rect to) {
     final sx = from.width == 0 ? 1.0 : to.width / from.width;
     final sy = from.height == 0 ? 1.0 : to.height / from.height;
+    _steadyFrom = null;
     _scaleWidth(stretchAcross(sx, sy));
     _mapHoles((p) => mapPoint(p, from, to), (sx + sy) / 2);
     for (int i = 0; i < points.length; i++) {
@@ -1789,16 +1856,37 @@ class Stroke {
   /// instead of narrowing, so the pieces join without a seam.
   bool _openStart = false, _openEnd = false;
 
-  StrokeOptions _opened(StrokeOptions options) => !_openStart && !_openEnd
+  StrokeOptions _opened(StrokeOptions options) =>
+      !_openStart && !_openEnd && !_cutStart && !_cutEnd
       ? options
       : options.copyWith(
           start: _openStart
               ? StrokeEndOptions.start(cap: true, taperEnabled: false)
+              : _cutStart
+              ? StrokeEndOptions.start(cap: false, taperEnabled: false)
               : null,
           end: _openEnd
               ? StrokeEndOptions.end(cap: true, taperEnabled: false)
+              : _cutEnd
+              ? StrokeEndOptions.end(cap: false, taperEnabled: false)
               : null,
         );
+
+  /// Whether this starts (or ends) where the eraser cut it: that end is flat,
+  /// with no taper, right at the eraser's edge. Saved as the end having no
+  /// cap (a key the stroke options always had), so it stays so when loaded.
+  bool get _cutStart => !_openStart && !options.start.cap;
+  bool get _cutEnd => !_openEnd && !options.end.cap;
+
+  /// Whether the ink is drawn along [_steadiedOffsets] rather than [points]
+  /// themselves: then that's the line the eraser cuts.
+  bool get _drawnSteadied =>
+      points.length >= 3 &&
+      (toolId == .fountainPen ||
+          toolId == .pencil ||
+          toolId == .calligraphyPen ||
+          toolId == .ballpointPen ||
+          (nib2 && toolId == .brushPen));
 
   /// The ink as triangles, ready for the GPU, or null for a stroke drawn as
   /// its outline path. An outline is a shape the GPU has to cut into
@@ -2398,9 +2486,11 @@ class Stroke {
       ..points.addAll(points.sublist(from, to));
     piece._openStart = from > 0;
     piece._openEnd = to < points.length;
-    if (nib2 && toolId == .fountainPen && (from > 0 || to < points.length)) {
+    if ((_widthsGiven != null || (nib2 && toolId == .fountainPen)) &&
+        (from > 0 || to < points.length || _widthsGiven != null)) {
       piece._widthsGiven = nibPressures.sublist(from, to);
     }
+    if (from == 0) piece._steadyFrom = _steadyFrom;
     if (from > 0 && points.length >= 3) {
       // steadied on from where the whole line's steadying is there: started
       // afresh at the pen's own point, each piece jumped ahead of the line
@@ -2916,121 +3006,309 @@ class Stroke {
     ];
   }
 
-  /// Precise erase: removes the parts of this stroke within [radius] of the
-  /// eraser path [a]-[b]. Returns the pieces left over (maybe empty),
-  /// or null if the stroke wasn't touched.
-  List<Stroke>? eraseAlong(Offset a, Offset b, double radius) {
-    if (points.length < 2) return touchedBy(a, b, radius) ? [] : null;
-    // Points this close to the eraser go. Half the stroke's width beyond
-    // its edge took away a whole thick highlighter's neighbouring rows the
-    // eraser never touched; a quarter, with round ends, cuts about where
-    // the eraser went.
-    final r = radius + options.size / 4;
-    final r2 = r * r;
-
-    // resample so no gap between points is wider than the eraser, but only
-    // near the eraser: the rest of the stroke keeps its points exactly, so
-    // what isn't erased isn't changed
-    final step = max(r / 2, 0.5);
-    final dense = <PointVector>[points.first];
-    // where each dense point is in [points], -1 for one added
-    final denseSrc = <int>[0];
-    for (int i = 1; i < points.length; i++) {
-      final p = points[i - 1], q = points[i];
-      final length = sqrt(p.distanceSquaredTo(q));
-      final near = sqrDistanceToSegment(
-        Offset((p.x + q.x) / 2, (p.y + q.y) / 2),
-        a,
-        b,
-      );
-      final reach = r + length / 2;
-      final n = near > reach * reach ? 1 : (length / step).ceil();
-      for (int k = 1; k <= n; k++) {
-        final t = k / n;
-        dense.add(
-          PointVector(
-            p.x + (q.x - p.x) * t,
-            p.y + (q.y - p.y) * t,
-            p.pressure == null || q.pressure == null
-                ? q.pressure
-                : p.pressure! + (q.pressure! - p.pressure!) * t,
-          ),
-        );
-        denseSrc.add(k == n ? i : -1);
+  /// The part of the segment from ([px], [py]) to ([qx], [qy]) within [r]
+  /// of the segment from ([ax], [ay]) to ([bx], [by]), as where it starts and
+  /// ends along it (0 to 1), or null if none is. That's the eraser's circle
+  /// swept from a to b: a capsule. It's convex, so the part is one span, from
+  /// where the line meets either end circle or the band between them.
+  static (double, double)? capsuleSpan(
+    double px,
+    double py,
+    double qx,
+    double qy,
+    double ax,
+    double ay,
+    double bx,
+    double by,
+    double r,
+  ) {
+    final dx = qx - px, dy = qy - py;
+    final a2 = dx * dx + dy * dy;
+    var lo = double.infinity, hi = double.negativeInfinity;
+    void circle(double cx, double cy) {
+      final fx = px - cx, fy = py - cy;
+      final c = fx * fx + fy * fy - r * r;
+      if (a2 == 0) {
+        if (c <= 0) (lo, hi) = (0, 1);
+        return;
       }
+      final b = 2 * (fx * dx + fy * dy);
+      final disc = b * b - 4 * a2 * c;
+      if (disc < 0) return;
+      final root = sqrt(disc);
+      lo = min(lo, (-b - root) / (2 * a2));
+      hi = max(hi, (-b + root) / (2 * a2));
     }
 
-    final pieces = <List<PointVector>>[[]];
-    final piecesSrc = <List<int>>[[]];
+    circle(ax, ay);
+    final ex = bx - ax, ey = by - ay;
+    final length = sqrt(ex * ex + ey * ey);
+    if (length > 0) {
+      circle(bx, by);
+      // the band: along the eraser's way between its ends, and less than
+      // r to either side of it
+      final ux = ex / length, uy = ey / length;
+      var t0 = double.negativeInfinity, t1 = double.infinity;
+      bool within(double at, double change, double low, double high) {
+        if (change == 0) return at >= low && at <= high;
+        final s0 = (low - at) / change, s1 = (high - at) / change;
+        t0 = max(t0, min(s0, s1));
+        t1 = min(t1, max(s0, s1));
+        return t0 <= t1;
+      }
+
+      final ox = px - ax, oy = py - ay;
+      if (within(ox * ux + oy * uy, dx * ux + dy * uy, 0, length) &&
+          within(oy * ux - ox * uy, dy * ux - dx * uy, -r, r)) {
+        lo = min(lo, t0);
+        hi = max(hi, t1);
+      }
+    }
+    lo = max(lo, 0);
+    hi = min(hi, 1);
+    return lo <= hi ? (lo, hi) : null;
+  }
+
+  /// Partial erase: takes away the ink within [radius] of the eraser's way
+  /// from [a] to [b], exactly. The line the ink is drawn along is cut where
+  /// it enters and leaves the eraser's swept circle, and nowhere else: what's
+  /// left keeps its points, its steadying and its widths, so it doesn't move,
+  /// and the cut ends are flat at the eraser's edge. Returns the pieces left
+  /// over (maybe empty), or null if the stroke wasn't touched.
+  List<Stroke>? eraseAlong(Offset a, Offset b, double radius) {
+    if (points.length < 2) return touchedBy(a, b, radius) ? [] : null;
+    if (!_maybeNear(a, b, radius)) return null;
+    final n = points.length;
+    final steadied = _drawnSteadied;
+    final drawn = steadied ? _steadiedOffsets(bySpeed: true) : null;
+    // A ball pen's line has round ends: cut back by half its width, its end
+    // reaches just to the eraser's edge.
+    final r = toolId == .ballpointPen ? radius + options.size / 2 : radius;
+    // The line the ink is drawn along, a point for each of [points]; a
+    // steadied line then finishes at the pen's own last point.
+    final count = steadied ? n + 1 : n;
+    Offset? at(int e) {
+      if (e >= n) return Offset(points.last.x, points.last.y);
+      if (drawn != null) return drawn[e];
+      final p = points[e];
+      return p.x.isFinite && p.y.isFinite ? Offset(p.x, p.y) : null;
+    }
+
+    final widths = nibPressures;
+    final pieces = <_ErasedPiece>[];
+    _ErasedPiece? open;
     var erasedAny = false;
-    for (final (j, p) in dense.indexed) {
-      if (sqrDistanceToSegment(Offset(p.x, p.y), a, b) <= r2) {
-        erasedAny = true;
-        if (pieces.last.isNotEmpty) {
-          pieces.add([]);
-          piecesSrc.add([]);
+
+    // where the line crosses the eraser's edge, on its segment from e - 1
+    (PointVector, double) cut(int e, double t) {
+      final p = at(e - 1)!, q = at(e)!;
+      final i = min(e - 1, n - 1), j = min(e, n - 1);
+      final pp = points[i].pressure, qp = points[j].pressure;
+      return (
+        PointVector(
+          p.dx + (q.dx - p.dx) * t,
+          p.dy + (q.dy - p.dy) * t,
+          pp == null || qp == null ? qp : pp + (qp - pp) * t,
+        ),
+        widths[i] + (widths[j] - widths[i]) * t,
+      );
+    }
+
+    void keep(int e) {
+      final piece = open!;
+      // the steadied line's last point is the pen's: only once
+      if (e >= n && piece.src.isNotEmpty && piece.src.last == n - 1) return;
+      final i = min(e, n - 1);
+      piece.add(points[i], i, widths[i]);
+    }
+
+    final start = at(0);
+    if (start == null || sqrDistanceToSegment(start, a, b) > r * r) {
+      open = _ErasedPiece(from: 0, steadyFrom: _steadyFrom);
+      keep(0);
+    } else {
+      erasedAny = true;
+    }
+    final ax = a.dx, ay = a.dy, bx = b.dx, by = b.dy;
+    final left = min(ax, bx) - r, right = max(ax, bx) + r;
+    final top = min(ay, by) - r, bottom = max(ay, by) + r;
+    for (int e = 1; e < count; e++) {
+      final p = at(e - 1), q = at(e);
+      (double, double)? span;
+      if (p != null &&
+          q != null &&
+          !((p.dx < left && q.dx < left) ||
+              (p.dx > right && q.dx > right) ||
+              (p.dy < top && q.dy < top) ||
+              (p.dy > bottom && q.dy > bottom))) {
+        span = capsuleSpan(p.dx, p.dy, q.dx, q.dy, ax, ay, bx, by, r);
+      }
+      if (span == null) {
+        if (open == null && p == null) {
+          // after a point that isn't on the page: goes on from the next
+          open = _ErasedPiece(from: e);
+        } else if (open == null) {
+          final (point, width) = cut(e, 0);
+          open = _ErasedPiece(from: e, fromT: 0, steadyFrom: drawn?[e - 1])
+            ..add(point, -1, width);
         }
-      } else {
-        pieces.last.add(p);
-        piecesSrc.last.add(denseSrc[j]);
+        keep(e);
+        continue;
+      }
+      erasedAny = true;
+      final (t0, t1) = span;
+      if (open != null) {
+        final (point, width) = cut(e, t0);
+        pieces.add(
+          open
+            ..add(point, -1, width)
+            ..to = e - 1
+            ..toT = t0,
+        );
+        open = null;
+      }
+      if (t1 < 1) {
+        final (point, width) = cut(e, t1);
+        open = _ErasedPiece(
+          from: e,
+          fromT: t1,
+          steadyFrom: e < n ? (drawn?[e - 1]) : null,
+        )..add(point, -1, width);
+        keep(e);
       }
     }
     if (!erasedAny) return null;
+    if (open != null) pieces.add(open..to = count - 1);
 
-    final made = _eraserPieces(pieces, dense);
-    // each piece's ink away from the cuts is this stroke's, as it was
-    if (shapeStyle == null && !isClosedShape) {
-      final kept = [
-        for (final (j, piece) in pieces.indexed)
-          if (piece.length >= 2) piecesSrc[j],
-      ];
-      if (kept.length == made.length) {
-        for (final (j, stroke) in made.indexed) {
-          stroke._cutFrom = (parent: this, src: Int32List.fromList(kept[j]));
-        }
+    // nothing but a speck where the eraser only grazed the line
+    pieces.removeWhere(
+      (piece) =>
+          piece.points.length < 2 ||
+          (piece.points.length == 2 &&
+              piece.points.first.distanceSquaredTo(piece.points.last) < 1e-6),
+    );
+    final made = <Stroke>[];
+    for (final (list, style) in _pieceStyles(
+      [for (final piece in pieces) piece.points],
+      points.first,
+      points.last,
+    )) {
+      final piece = pieces.firstWhereOrNull(
+        (piece) => identical(piece.points, list),
+      );
+      final stroke = _pieceOf(
+        list,
+        style,
+        cutStart: piece?.fromT != null || _cutStart,
+        cutEnd: piece?.toT != null || _cutEnd,
+      );
+      made.add(stroke);
+      if (piece == null) continue;
+      stroke._steadyFrom = piece.steadyFrom;
+      stroke._widthsGiven = piece.widths;
+      // each piece's ink away from the cuts is this stroke's, as it was
+      if (shapeStyle == null && !isClosedShape) {
+        stroke._cutFrom = (parent: this, src: Int32List.fromList(piece.src));
       }
+      if (toolId == .pencil) _giveGrain(stroke, piece, at, a, b, radius);
     }
     return made;
   }
 
-  List<Stroke> _eraserPieces(
-    List<List<PointVector>> pieces,
-    List<PointVector> dense,
+  /// Gives [stroke], [piece] of this pencil stroke, the grains this has
+  /// along it, but for those the eraser went over: worked out again, they
+  /// might come out a little differently next to the cut.
+  void _giveGrain(
+    Stroke stroke,
+    _ErasedPiece piece,
+    Offset? Function(int) at,
+    Offset a,
+    Offset b,
+    double radius,
   ) {
-    return [
-      for (final (piece, style) in _pieceStyles(
-        pieces,
-        dense.first,
-        dense.last,
-      ))
-        Stroke(
-            color: color,
-            pressureEnabled: pressureEnabled,
-            options: options.copyWith(isComplete: true),
-            pageIndex: pageIndex,
-            page: page,
-            toolId: toolId,
-          )
-          ..layer = layer
-          ..tapePattern = tapePattern
-          ..tapeCustom = tapeCustom
-          ..inkLine = inkLine
-          ..shapeStyle = style
-          // places the precision eraser had cut stay cut in every piece
-          ..holes = holes
-          ..clips = clips
-          ..speedInk = speedInk
-          ..nib2 = nib2
-          ..steadyLine = steadyLine
-          ..steady2 = steady2
-          ..onFrontImage = onFrontImage
-          ..afterImage = afterImage
-          ..flatEnds = flatEnds
-          ..drawOrder = drawOrder
-          .._lineage = _lineage
-          ..points.addAll(piece),
-    ];
+    final grain = _pencilGrain, src = _grainSrc;
+    if (grain == null || src == null || src.length * 2 != grain.length) return;
+    final from = piece.from, to = piece.to;
+    final fromT = piece.fromT, toT = piece.toT;
+    final shift = fromT == null ? 0 : 1;
+    final r2 = radius * radius;
+    final kept = <double>[];
+    final keptSrc = <int>[];
+    // how far along the segment from e to e + 1 a grain is
+    double along(int e, double x, double y) {
+      final p = at(e), q = at(e + 1);
+      if (p == null || q == null) return 0;
+      final dx = q.dx - p.dx, dy = q.dy - p.dy;
+      final len2 = dx * dx + dy * dy;
+      return len2 == 0 ? 0 : ((x - p.dx) * dx + (y - p.dy) * dy) / len2;
+    }
+
+    for (int k = 0; k < src.length; k++) {
+      final s = src[k];
+      final x = grain[2 * k], y = grain[2 * k + 1];
+      final bool mine;
+      if (s >= from && s < to) {
+        mine = true;
+      } else if (fromT != null && s == from - 1) {
+        mine = along(s, x, y) >= fromT;
+      } else if (toT != null && s == to) {
+        mine = along(s, x, y) <= toT;
+      } else {
+        mine = false;
+      }
+      if (!mine) continue;
+      if (sqrDistanceToSegment(Offset(x, y), a, b) <= r2) continue;
+      kept
+        ..add(x)
+        ..add(y);
+      keptSrc.add(s - from + shift);
+    }
+    stroke
+      .._pencilGrain = Float32List.fromList(kept)
+      .._grainSrc = Int32List.fromList(keptSrc);
   }
+
+  /// A piece of this stroke with [piece] as its points and [style] as its
+  /// shape style, its ends flat where they were cut.
+  Stroke _pieceOf(
+    List<PointVector> piece,
+    ShapeStyle? style, {
+    required bool cutStart,
+    required bool cutEnd,
+  }) => Stroke(
+      color: color,
+      pressureEnabled: pressureEnabled,
+      options: options.copyWith(
+        isComplete: true,
+        start: cutStart
+            ? StrokeEndOptions.start(cap: false, taperEnabled: false)
+            : null,
+        end: cutEnd
+            ? StrokeEndOptions.end(cap: false, taperEnabled: false)
+            : null,
+      ),
+      pageIndex: pageIndex,
+      page: page,
+      toolId: toolId,
+    )
+    ..layer = layer
+    ..tapePattern = tapePattern
+    ..tapeCustom = tapeCustom
+    ..inkLine = inkLine
+    ..shapeStyle = style
+    // places the precision eraser had cut stay cut in every piece
+    ..holes = holes
+    ..clips = clips
+    ..speedInk = speedInk
+    ..nib2 = nib2
+    ..steadyLine = steadyLine
+    ..steady2 = steady2
+    ..onFrontImage = onFrontImage
+    ..afterImage = afterImage
+    ..flatEnds = flatEnds
+    ..drawOrder = drawOrder
+    .._lineage = _lineage
+    ..points.addAll(piece);
 
   /// This stroke cut into pieces where an older version of the eraser cut
   /// holes across it, wider than the stroke: those holes each had to be
@@ -3166,6 +3444,37 @@ class Stroke {
         ..steady2 = steady2;
 }
 
+/// What's left of a stroke between two places the eraser cut it, see
+/// [Stroke.eraseAlong]: its points (the first and last of them maybe where
+/// it was cut), and for each the point of the stroke it's from (-1 for a
+/// cut) and the width there.
+class _ErasedPiece {
+  new({required this.from, this.fromT, this.steadyFrom});
+
+  /// The first point kept whole, and how far along the segment before it
+  /// the cut is (null if this is the stroke's start).
+  final int from;
+  final double? fromT;
+
+  /// The last point kept whole, and how far along the segment after it the
+  /// cut is (null if this is the stroke's end).
+  var to = 0;
+  double? toT;
+
+  /// Where the stroke's line was steadied to just before [from].
+  final Offset? steadyFrom;
+
+  final points = <PointVector>[];
+  final src = <int>[];
+  final widths = <double>[];
+
+  void add(PointVector point, int index, double width) {
+    points.add(point);
+    src.add(index);
+    widths.add(width);
+  }
+}
+
 /// The pencil grains along the start of a live stroke, see
 /// [Stroke._buildPencilGrain].
 class _GrainProgress {
@@ -3174,13 +3483,11 @@ class _GrainProgress {
   final PointVector firstPoint;
   final double cell;
   final grain = <double>[];
-  final seen = <(int, int)>{};
+  final src = <int>[];
+  final taken = <(int, int)>{};
 
   /// Segments of the steadied line walked so far.
   var segments = 0;
-
-  /// How far into the next segment the next step is.
-  var at = 0.0;
 
   /// Length of the line walked so far.
   var length = 0.0;
