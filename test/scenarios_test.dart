@@ -117,7 +117,7 @@ void main() {
     await s.shot('highlighter_filled');
     final before = s.page.strokes.length;
 
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
     s.tool = Eraser();
     await s.draw(_wobbly(const Offset(20, 190), const Offset(390, 210), 3));
     await s.shot('highlighter_standard_eraser');
@@ -312,7 +312,7 @@ void main() {
     });
     await s.shot('heavy_highlighted');
 
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
     s.tool = Eraser();
     await s.timed('standard eraser across the page', () async {
       await s.draw(_zigzag(const Rect.fromLTWH(30, 300, 330, 120), rows: 4));
@@ -1152,7 +1152,7 @@ void main() {
     expect(bands[2], contains(after), reason: 'words after it go over it');
 
     // the precise eraser straight down through all of it
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
     s.tool = Eraser();
     final before = s.page.strokes.length;
     await s.timed('php: precise eraser through pen and highlighter', () async {
@@ -1208,7 +1208,7 @@ void main() {
       reason: 'only highlighter was taken',
     );
     await s.shot('4_highlighter_only');
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
   });
 
   testWidgets('two layers: pen, highlighter and eraser on each', (
@@ -1248,7 +1248,7 @@ void main() {
       s.page.updateActiveLayer();
     });
     final topBefore = s.page.strokes.where((x) => x.layer == top).toList();
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
     s.tool = Eraser();
     await s.timed('layers: precise eraser, top layer locked', () async {
       await s.draw([const Offset(120, 60), const Offset(120, 220)]);
@@ -1327,7 +1327,7 @@ void main() {
       }
     });
     noHang();
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
     s.tool = Eraser();
     await s.timed('mixed: precise eraser, 10 lines through it all', () async {
       for (int i = 0; i < 10; i++) {
@@ -1402,7 +1402,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await s.shot('stacked_after_zoom');
     // the precise eraser back and forth across all of them, again and again
-    Eraser.type = EraserType.standard;
+    Eraser.type = EraserType.precision;
     s.tool = Eraser();
     await s.timed('stacked: precise eraser over all 120, 12 times', () async {
       for (int i = 0; i < 12; i++) {

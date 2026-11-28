@@ -1251,14 +1251,11 @@ class _ToolSubBarState extends State<ToolSubBar> {
 
   static String _eraserPath(EraserType type) => switch (type) {
     EraserType.precision => BnToolPaths.precision,
-    // an eraser's block
-    EraserType.standard => 'M14 4l6 6-9 9H6l-3-3zM8.5 9.5l6 6',
     EraserType.stroke => BnToolPaths.wholeStroke,
   };
 
   static String _eraserName(EraserType type) => switch (type) {
     EraserType.precision => 'Precision',
-    EraserType.standard => 'Standard',
     EraserType.stroke => 'Whole stroke',
   };
 
@@ -1282,19 +1279,15 @@ class _ToolSubBarState extends State<ToolSubBar> {
           onTap: () => _open(chip, _eraserSettingsPage()),
         ),
       ),
-      // the precision eraser is always small
-      if (type != EraserType.precision) _divider,
-      if (type != EraserType.precision)
-        for (final (i, size) in Eraser.sizes.indexed)
-          BnToolSize(
-            tooltip: const ['Small', 'Medium', 'Large'][i.clamp(0, 2)],
-            mark: BnSizeMark.ring,
-            extent: Eraser.sizes.length < 2
-                ? 0.5
-                : i / (Eraser.sizes.length - 1),
-            selected: Eraser.screenRadius == size,
-            onTap: () => setState(() => Eraser.screenRadius = size),
-          ),
+      _divider,
+      for (final (i, size) in Eraser.sizes.indexed)
+        BnToolSize(
+          tooltip: const ['Small', 'Medium', 'Large'][i.clamp(0, 2)],
+          mark: BnSizeMark.ring,
+          extent: Eraser.sizes.length < 2 ? 0.5 : i / (Eraser.sizes.length - 1),
+          selected: Eraser.screenRadius == size,
+          onTap: () => setState(() => Eraser.screenRadius = size),
+        ),
     ];
   }
 
@@ -1356,20 +1349,9 @@ class _ToolSubBarState extends State<ToolSubBar> {
               if (on) group,
             ],
           );
-          // GoodNotes' "Erase highlighter only" and "Erase tape only": the
-          // same filter, with only that one kind on
-          Widget only(String group, String title) => PanelSwitchRow(
-            title: title,
-            value: chosen.length == 1 && chosen.single == group,
-            onChanged: (on) =>
-                stows.eraserFilter.value = on ? [group] : groups,
-          );
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              only('highlighter', 'Erase highlighter only'),
-              only('tape', 'Erase tape only'),
-              const BnDivider(vertical: 6),
               filter('pen', 'Pen'),
               filter('pencil', 'Pencil'),
               filter('highlighter', 'Highlighter'),
