@@ -259,13 +259,12 @@ class CanvasPainter extends CustomPainter {
       done = !_drewChanges;
     }
     if (done) {
+      // As usual from now, this frame too: the picture let go of first and
+      // then drawn, that frame showed no ink at all, a flash of an empty
+      // page after every erase.
       shots.remove(_shotKey)?.image.dispose();
       if (shots.isEmpty) page.eraseShots = null;
-      // drawn as usual on the next frame
-      SchedulerBinding.instance.addPostFrameCallback(
-        (_) => page.redrawStrokes(),
-      );
-      SchedulerBinding.instance.scheduleFrame();
+      return false;
     }
     canvas.drawImageRect(
       shot.image,
