@@ -2354,13 +2354,8 @@ class Stroke {
   /// in tiles: a stroke across the page (a scribble of thousands of points)
   /// was drawn whole into every tile, which made each slow to come and the
   /// page stayed blurry. A tile draws only the pieces on it.
-  ///
-  /// Short pieces: the GPU fills an outline by covering the area around it
-  /// once for each of its turns, so a long piece of a scribble (its loops
-  /// up and down the page) covered the page over and over. With pieces of
-  /// 120 points, a tile of a scribbled page took 100-270 ms.
   List<({Rect area, Path path})>? get areaPieces {
-    if (points.length < 80 ||
+    if (points.length < 240 ||
         _inkLine != .solid ||
         clips.isNotEmpty ||
         !const {
@@ -2374,7 +2369,7 @@ class Stroke {
     // by version: working out the whole outline only to tell if the pieces
     // are still right doubled the time each piece of an erased scribble took
     if (_areaPiecesOf == _version) return _areaPieces;
-    const piece = 40, overlap = 6;
+    const piece = 120, overlap = 6;
     final pieces = <({Rect area, Path path})>[];
     for (var at = 0; at < points.length - overlap; at += piece) {
       final to = min(at + piece, points.length);
@@ -2933,6 +2928,16 @@ class Stroke {
     // was wider than the eraser's way shown while erasing.
     final r = radius;
     final r2 = r * r;
+    if (shapeStyle == null &&
+        !isClosedShape &&
+        clips.isEmpty &&
+        const {
+          ToolId.fountainPen,
+          ToolId.ballpointPen,
+          ToolId.brushPen,
+        }.contains(toolId)) {
+      return _eraseKeepingLine(a, b, radius);
+    }
 
     // resample so no gap between points is wider than the eraser, but only
     // near the eraser: the rest of the stroke keeps its points exactly, so
@@ -3040,6 +3045,153 @@ class Stroke {
       }
     }
     return made;
+  }
+
+  /// [eraseAlong] for a pen's line: cut at its own points, each piece the
+  /// stroke's line exactly as it was (its width along it, its steadying),
+  /// and the ink left at a cut, and ink the eraser only grazed, trimmed by
+  /// the eraser's round holes.
+  ///
+  /// Resampled and each piece worked out afresh, a piece's width changed
+  /// towards a cut (worked out from how fast its new points went), and
+  /// thinned to a spike there; a gap the eraser left in a scribble was
+  /// ringed with them.
+  List<Stroke>? _eraseKeepingLine(Offset a, Offset b, double radius) {
+    final r2 = radius * radius;
+    final n = points.length;
+    Offset at(int i) => Offset(points[i].x, points[i].y);
+    bool under(int i) => sqrDistanceToSegment(at(i), a, b) <= r2;
+    bool crosses(Offset p, Offset q) =>
+        segmentsCross(p, q, a, b) ||
+        sqrDistanceToSegment(a, p, q) <= r2 ||
+        sqrDistanceToSegment(b, p, q) <= r2;
+
+    // runs of points the eraser left: [start, end)
+    final runs = <(int, int)>[];
+    var start = -1;
+    for (int i = 0; i < n; i++) {
+      if (under(i)) {
+        if (start >= 0) runs.add((start, i));
+        start = -1;
+        continue;
+      }
+      // the eraser between two points it left (far apart, zoomed in)
+      if (start >= 0 && crosses(at(i - 1), at(i))) {
+        runs.add((start, i));
+        start = i;
+        continue;
+      }
+      if (start < 0) start = i;
+    }
+    if (start >= 0) runs.add((start, n));
+    final cut = runs.length != 1 || runs.single != (0, n);
+
+    // the eraser's round holes along its way
+    final steps = max(1, ((b - a).distance / (radius * 0.5)).ceil());
+    final reach = radius + options.size / 2 + 1;
+    final cuts = [
+      for (int i = 0; i <= steps; i++)
+        (center: Offset.lerp(a, b, i / steps)!, radius: radius),
+    ];
+    List<({Offset center, double radius})> holesNear(Offset p) => [
+      for (final h in cuts)
+        if ((h.center - p).distanceSquared <= reach * reach) h,
+    ];
+
+    if (!cut) {
+      // only the edge of its ink: holes where the eraser went over it
+      final grazed = [
+        for (final h in cuts)
+          if (_lineWithin(h.center, reach)) h,
+      ];
+      if (grazed.isEmpty) return null;
+      final copy = this.copy()
+        ..drawOrder = drawOrder
+        ..speedInk = speedInk
+        ..nib2 = nib2
+        ..steadyLine = steadyLine
+        ..steady2 = steady2
+        ..flatEnds = flatEnds;
+      for (final h in grazed) {
+        copy.addHole(h.center, h.radius);
+      }
+      return copy.erasedAway ? [] : [copy];
+    }
+
+    final cutEnd = StrokeEndOptions.end(cap: true, taperEnabled: false);
+    final cutStart = StrokeEndOptions.start(cap: true, taperEnabled: false);
+    final made = <Stroke>[];
+    for (final (from, to) in runs) {
+      if (to - from < 2) continue;
+      final piece =
+          Stroke(
+              color: color,
+              pressureEnabled: pressureEnabled,
+              // a round end where the eraser cut, not the pen's taper (saved)
+              options: options.copyWith(
+                isComplete: true,
+                start: from > 0 ? cutStart : null,
+                end: to < n ? cutEnd : null,
+              ),
+              pageIndex: pageIndex,
+              page: page,
+              toolId: toolId,
+            )
+            ..layer = layer
+            ..inkLine = inkLine
+            ..holes = holes
+            ..speedInk = speedInk
+            ..nib2 = nib2
+            ..steadyLine = steadyLine
+            ..steady2 = steady2
+            ..onFrontImage = onFrontImage
+            ..afterImage = afterImage
+            ..flatEnds = flatEnds
+            ..drawOrder = drawOrder
+            .._lineage = _lineage
+            ..points.addAll(points.sublist(from, to));
+      // drawn as this stroke's line there, as a live piece is
+      piece._openStart = from > 0;
+      piece._openEnd = to < n;
+      if (nib2 && toolId == .fountainPen) {
+        piece._widthsGiven = nibPressures.sublist(from, to);
+      }
+      if (from > 0 && n >= 3) {
+        piece._steadyFrom = _steadiedOffsets(bySpeed: true)[from];
+      }
+      // the ink left at each cut, trimmed to the eraser's edge
+      if (from > 0) {
+        for (final h in holesNear(at(from))) {
+          piece.addHole(h.center, h.radius);
+        }
+      }
+      if (to < n) {
+        for (final h in holesNear(at(to - 1))) {
+          piece.addHole(h.center, h.radius);
+        }
+      }
+      if (piece.erasedAway) continue;
+      piece._cutFrom = (
+        parent: this,
+        src: Int32List.fromList([for (int i = from; i < to; i++) i]),
+      );
+      made.add(piece);
+    }
+    return made;
+  }
+
+  /// Whether this stroke's line comes within [reach] of [center].
+  bool _lineWithin(Offset center, double reach) {
+    final r2 = reach * reach;
+    for (int i = 1; i < points.length; i++) {
+      final p = points[i - 1], q = points[i];
+      if (sqrDistanceToSegment(center, Offset(p.x, p.y), Offset(q.x, q.y)) <=
+          r2) {
+        return true;
+      }
+    }
+    return points.length == 1 &&
+        (Offset(points[0].x, points[0].y) - center).distanceSquared <= r2;
   }
 
   List<Stroke> _eraserPieces(

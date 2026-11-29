@@ -24,7 +24,7 @@ Stroke _scribble(int n, {ToolId tool = ToolId.fountainPen}) =>
 void main() {
   group('A big stroke is drawn into tiles in pieces', () {
     test('a small stroke stays whole', () {
-      expect(_scribble(60).areaPieces, isNull);
+      expect(_scribble(100).areaPieces, isNull);
     });
 
     test('the pieces cover the whole stroke', () {
