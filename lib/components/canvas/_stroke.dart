@@ -3302,12 +3302,13 @@ class Stroke {
     if (toolId == .highlighter) return [this];
     // The precise eraser leaves round holes, drawn as round clips
     // ([keptRegion], baked in the background): kept as holes so a reopened
-    // note looks just as it did while erasing, not cut into pieces with
-    // spiked ends. Only an older format's great many holes (hundreds, each
-    // traced and drawn around on open) are cut into pieces, which open and
-    // draw quicker.
+    // note looks just as it did while erasing. Cut into pieces, the kept
+    // segments' round caps bulge into the gap (spikes) and no longer follow
+    // the eraser's round way. Only a note with a truly enormous number of
+    // holes is cut into pieces, so [keptRegion]'s one path difference can't
+    // freeze opening it.
     if (_holes.isNotEmpty && erasedAway) return const [];
-    if (_holes.length <= 200) return [this];
+    if (_holes.length <= 2000) return [this];
     final half = options.size / 2;
     final wide = [
       for (final h in _holes)

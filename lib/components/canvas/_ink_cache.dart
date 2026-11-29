@@ -1169,11 +1169,16 @@ class _InkImage {
           stroke.options.size != look.size ||
           stroke.color != look.color ||
           stroke.flatEnds != look.flatEnds ||
-          now.length <= holes.length ||
+          now.length < holes.length ||
           (holes.isNotEmpty && now[holes.length - 1] != holes.last)) {
         return null;
       }
-      grown.add((stroke, holes.length));
+      // The same line as the image, holes and all: a copy the eraser made
+      // for undo is the same stroke already drawn in the image (identity
+      // aside), so stand on the image, don't redraw the stroke. Without this
+      // every frame after erasing redrew a scribbled page's giant stroke,
+      // ~100-300 ms each. Only holes added since go on top ([newHoles]).
+      if (now.length > holes.length) grown.add((stroke, holes.length));
     }
     return grown;
   }
