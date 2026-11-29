@@ -158,6 +158,14 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Skia instead of Impeller: Skia keeps still layers as pictures it
+             only scales while zooming; Impeller drew every page again on
+             every frame of a pinch (GPU-bound on the tablet, 13-20 ms a
+             frame). An experiment, measured with perfetto; see
+             docs/test-feedback.md -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
     </application>
     <!-- Required to query activities that can process text, see:
          https://developer.android.com/training/package-visibility and
