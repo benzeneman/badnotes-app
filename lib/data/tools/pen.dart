@@ -30,9 +30,9 @@ class Pen extends Tool {
 
   new fountainPen()
     : name = t.editor.pens.fountainPen,
-      sizeMin = 0.5,
-      sizeMax = 25,
-      sizeStep = 0.5,
+      sizeMin = 2,
+      sizeMax = 12,
+      sizeStep = 1,
       icon = fountainPenIcon,
       options = stows.lastFountainPenOptions.value,
       pressureEnabled = stows.fountainPenPressure.value,
@@ -41,8 +41,8 @@ class Pen extends Tool {
 
   new ballpointPen()
     : name = t.editor.pens.ballpointPen,
-      sizeMin = 1,
-      sizeMax = 25,
+      sizeMin = 2,
+      sizeMax = 12,
       sizeStep = 1,
       icon = ballpointPenIcon,
       options = stows.lastBallpointPenOptions.value,
@@ -53,7 +53,7 @@ class Pen extends Tool {
   new brushPen()
     : name = 'Brush pen',
       sizeMin = 2,
-      sizeMax = 40,
+      sizeMax = 12,
       sizeStep = 1,
       icon = brushPenIcon,
       options = stows.lastBrushPenOptions.value,
@@ -64,7 +64,7 @@ class Pen extends Tool {
   new calligraphyPen()
     : name = 'Calligraphy pen',
       sizeMin = 2,
-      sizeMax = 40,
+      sizeMax = 12,
       sizeStep = 1,
       icon = calligraphyPenIcon,
       options = stows.lastCalligraphyPenOptions.value,
@@ -75,12 +75,11 @@ class Pen extends Tool {
   final String name;
   final double sizeMin, sizeMax, sizeStep;
 
-  /// [size] as GoodNotes would call the same width, e.g. "0.5 mm": the
-  /// owner matched them side by side, a pen's 3 to GoodNotes' 0.5 mm and a
-  /// highlighter's 3 to its 1 mm. Only what's shown; sizes are kept as they
-  /// were.
+  /// [size] shown in mm: a pen's raw size over 20 (raw 2 = 0.1 mm, raw 12 =
+  /// 0.6 mm), a highlighter's over 3 (raw 3 = 1 mm). Only what's shown;
+  /// sizes are kept as the raw value.
   String sizeLabel(double size) {
-    final mm = size / (toolId == .highlighter ? 3 : 6);
+    final mm = size / (toolId == .highlighter ? 3 : 20);
     final text = mm.toStringAsFixed(mm < 10 ? 2 : 1);
     // 0.50 -> 0.5, 1.00 -> 1
     return '${text.replaceFirst(RegExp(r'\.?0+$'), '')} mm';
@@ -219,11 +218,11 @@ class Pen extends Tool {
     );
   }
 
-  /// The three sizes a new install has: 5, 8 and 12 for the pens, 20, 40
+  /// The three sizes a new install has: 4, 8 and 12 for the pens, 20, 40
   /// and 80 for the highlighter.
   static List<double>? defaultSizeSlots(ToolId tool) => switch (tool) {
     .fountainPen || .ballpointPen || .brushPen || .calligraphyPen => const [
-      5,
+      4,
       8,
       12,
     ],
@@ -347,17 +346,17 @@ class Pen extends Tool {
   /// Tip sharpness 50% and stabilization 30%, with pressure sensitivity 50%
   /// and reduced latency on by default: a line that looks like ink without
   /// changing any setting, and keeps the corners of letters.
-  /// A new install's pens: sizes 5, 8 and 12 ([defaultSizeSlots]), no
+  /// A new install's pens: sizes 4, 8 and 12 ([defaultSizeSlots]), no
   /// stabilization; the fountain pen at full tip sharpness, the brush at
   /// 60%.
   static StrokeOptions get fountainPenOptions =>
-      defaultOptions.copyWith(size: 5, thinning: 0.9, streamline: 0);
+      defaultOptions.copyWith(size: 6, thinning: 0.9, streamline: 0);
   static StrokeOptions get ballpointPenOptions =>
-      defaultOptions.copyWith(size: 5, streamline: 0);
+      defaultOptions.copyWith(size: 6, streamline: 0);
   static StrokeOptions get calligraphyPenOptions =>
-      defaultOptions.copyWith(size: 5, streamline: 0);
+      defaultOptions.copyWith(size: 6, streamline: 0);
   static StrokeOptions get brushPenOptions => defaultOptions.copyWith(
-    size: 5,
+    size: 6,
     thinning: 0.9 * 0.6,
     smoothing: 0.6,
     streamline: 0,

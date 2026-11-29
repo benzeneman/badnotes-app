@@ -20,7 +20,7 @@ class Highlighter extends Pen {
         name: t.editor.pens.highlighter,
         icon: highlighterIcon,
         toolId: .highlighter,
-        sizeMin: 1,
+        sizeMin: 3,
         sizeMax: 100,
         sizeStep: 1,
         pressureEnabled: false,
