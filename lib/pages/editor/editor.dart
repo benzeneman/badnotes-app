@@ -6122,7 +6122,15 @@ class EditorState extends State<Editor> {
               delete: () => _deleteBoard(coreInfo.filePath),
             )
           : null,
-      openSearch: () => _scaffoldKey.currentState?.openEndDrawer(),
+      openSearch: () => openNoteSearch(
+        context,
+        NoteSearchPanel(
+          texts: _searchTexts,
+          pages: coreInfo.pages,
+          chooseLanguages: _chooseHandwritingLanguages,
+          showHit: _showSearchHit,
+        ),
+      ),
       toggleReadingMode: _toggleReadingMode,
       addPage: _isBoard
           ? (_) => const NewDocumentMenu().newWhiteboard(context)
@@ -6219,8 +6227,9 @@ class EditorState extends State<Editor> {
 
   Timer? _searchHighlightTimer;
 
-  /// Goes to a search result. In a pdf the words themselves light up. Typed text
-  /// and handwriting don't know where their words are, so the page does.
+  /// Goes to a search result and lights up where it is: the pdf words, the
+  /// handwritten line, or the text box with it. Text in the page itself
+  /// doesn't know where its words are, so nothing lights up for it.
   Future<void> _showSearchHit(SearchHit hit, String query) async {
     if (hit.pageIndex >= coreInfo.pages.length) return;
     final page = coreInfo.pages[hit.pageIndex];
@@ -6253,8 +6262,24 @@ class EditorState extends State<Editor> {
         log.warning('Could not find the text on the page', e);
       }
     }
+    if (words.isEmpty) {
+      // a text box or sticky note with the words
+      final q = query.trim().toLowerCase();
+      for (final box in page.images.whereType<SvgEditorImage>()) {
+        try {
+          final bytes = await box.fileBytes();
+          if (bytes == null) continue;
+          final text = stickyNoteFromSvg(
+            utf8.decode(bytes, allowMalformed: true),
+          )?.text;
+          if (text != null && text.toLowerCase().contains(q)) {
+            words.add(box.dstRect);
+          }
+        } catch (_) {}
+      }
+    }
     if (!mounted) return;
-    page.searchHighlights = words.isEmpty ? [Offset.zero & page.size] : words;
+    page.searchHighlights = words;
     page.redrawStrokes();
     if (words.isNotEmpty) _scrollToSpot(hit.pageIndex, words.first.center.dy);
     _searchHighlightTimer?.cancel();
@@ -6863,6 +6888,12 @@ class EditorState extends State<Editor> {
       pdfTexts.add(texts.join(' '));
     }
 
+    // the page's own text and its text boxes and sticky notes, as the home
+    // search reads them
+    final typedTexts = await Future.wait(
+      coreInfo.pages.map(HandwritingOcr.typedTextOf),
+    );
+
     List<OcrPage> all() {
       final handwriting = HandwritingOcr.readPages(coreInfo.filePath);
       return [
@@ -6870,7 +6901,7 @@ class EditorState extends State<Editor> {
           OcrPage(
             key: '',
             lines: handwriting.getOrNull(i)?.lines ?? const [],
-            typed: page.quill.controller.document.toPlainText(),
+            typed: typedTexts[i],
             pdf: pdfTexts.getOrNull(i) ?? '',
           ),
       ];
@@ -8262,14 +8293,6 @@ class EditorState extends State<Editor> {
           child: Scaffold(
             key: _scaffoldKey,
             backgroundColor: EditorUi.of(context).desk,
-            // opens from its button: a swipe from the edge would stop the pen
-            endDrawerEnableOpenDragGesture: false,
-            endDrawer: NoteSearchPanel(
-              texts: _searchTexts,
-              pages: coreInfo.pages,
-              chooseLanguages: _chooseHandwritingLanguages,
-              showHit: _showSearchHit,
-            ),
             // The pages view takes the place of the note and its toolbar. The note
             // stays built underneath, only hidden, so it keeps its zoom and scroll
             // and isn't painted while the pages are.

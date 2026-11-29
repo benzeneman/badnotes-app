@@ -650,7 +650,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 stows.favoriteNotes,
               ).contains(Favorites.folderKey(folderPath));
               return HomeTitle(
-                leading: FolderGlyph(color: style.shades),
+                leading: FolderGlyph(color: style.shades, icon: style.icon),
                 title: parts.last,
                 caption: info == null
                     ? null
