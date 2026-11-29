@@ -583,7 +583,10 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       _lastScale = zoom;
       InkCache.markZooming();
       // the ink is drawn sharp at any zoom until the fingers lift
-      if (InteractiveCanvasViewer.pinching) InkCache.pinchZoom.value = true;
+      if (InteractiveCanvasViewer.pinching) {
+        InkCache.watchPinchFrames();
+        InkCache.pinchZoom.value = true;
+      }
     }
     _sharpenAfterZoom(widget._transformationController.value.approxScale);
     if (widget.board) return;
@@ -1219,6 +1222,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   void dispose() {
     _sharpenTimer?.cancel();
     InkCache.pinchZoom.value = false;
+    // the next note gets its own try at drawing sharp while pinching
+    InkCache.pinchTooSlow.value = false;
     CanvasTransformCache.add(
       widget.filePath,
       widget._transformationController.value,

@@ -81,6 +81,40 @@ class InkCache {
   /// meanwhile, sharp at any zoom, instead of their images stretched.
   static final pinchZoom = ValueNotifier(false);
 
+  /// Set when drawing the ink as it is during a pinch was too slow for this
+  /// device's GPU (two frames in a row over [_slowRaster]): thick strokes
+  /// zoomed in cover the screen many times over, which the stroke count
+  /// can't tell. The rest of that note's pinches show the page's images
+  /// bigger or smaller instead, a little soft until the fingers lift and
+  /// sharp tiles are made, as GoodNotes does. Cleared when the note closes.
+  static final pinchTooSlow = ValueNotifier(false);
+
+  static const _slowRaster = Duration(milliseconds: 12);
+  static var _slowFrames = 0;
+  static var _watching = false;
+
+  /// Starts timing frames for [pinchTooSlow], once.
+  static void watchPinchFrames() {
+    if (_watching) return;
+    _watching = true;
+    SchedulerBinding.instance.addTimingsCallback((timings) {
+      if (!pinchZoom.value || pinchTooSlow.value) {
+        _slowFrames = 0;
+        return;
+      }
+      for (final timing in timings) {
+        if (timing.rasterDuration > _slowRaster) {
+          if (++_slowFrames >= 2) {
+            pinchTooSlow.value = true;
+            return;
+          }
+        } else {
+          _slowFrames = 0;
+        }
+      }
+    });
+  }
+
   /// Where the last paint drew the ink as it is for [pinchZoom]: once the
   /// part of the page on screen goes past it, it's painted again.
   Rect? sharpArea;

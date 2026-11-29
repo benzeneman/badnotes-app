@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:badnotes/data/pro/pro.dart';
 import 'package:badnotes/components/home/cloud_status.dart';
 import 'package:badnotes/components/home/delete_folder_button.dart';
@@ -46,7 +47,11 @@ class DeskFolderTile extends HookWidget {
     required this.name,
     required this.path,
     required this.actions,
+    this.height = 104,
   });
+
+  /// How tall the folder is drawn.
+  final double height;
 
   final String name;
 
@@ -69,6 +74,7 @@ class DeskFolderTile extends HookWidget {
           count: info?.itemsLabel ?? '',
           color: style.shades,
           icon: style.icon,
+          height: height,
           peeks: info?.peeks ?? const [],
           onTap: () => actions.onTap(name),
           onLongPress: () {
@@ -129,15 +135,18 @@ class DeskFolderCard extends HookWidget {
                     children: [
                       Align(
                         alignment: Alignment.bottomCenter,
+                        // as tall as the covers beside it, not 0.78 of
+                        // its width (it looked smaller than a notebook)
                         child: FolderGlyph(
                           color: style.shades,
                           width: box.maxWidth,
+                          height: box.maxHeight * 0.94,
                           icon: style.icon,
                         ),
                       ),
                       Positioned(
                         // on the folder's front, not the empty space above
-                        top: box.maxHeight - box.maxWidth * 0.78 + 6,
+                        top: box.maxHeight * 0.06 + box.maxWidth * 0.78 * 0.42 + 6,
                         right: 6,
                         child: LockBadge(path: path, size: 20),
                       ),
@@ -175,18 +184,25 @@ class FolderGlyph extends StatelessWidget {
     super.key,
     this.color = BnFolderColor.lavender,
     this.width = 52,
+    this.height,
     this.icon,
   });
 
   final BnFolderShades color;
   final double width;
 
+  /// How tall; 0.78 of [width] when null. Taller, the tab and the back keep
+  /// their size and the front grows: a folder as tall as a notebook's cover.
+  final double? height;
+
   /// Drawn on the folder's front, in its ink.
   final BnFolderIcon? icon;
 
   @override
   Widget build(BuildContext context) {
-    final w = width, h = width * 0.78;
+    final w = width, h = height ?? width * 0.78;
+    // the parts as tall as on a folder 0.78 of its width, at most
+    final s = min(h, w * 0.78);
     return SizedBox(
       width: w,
       height: h,
@@ -196,7 +212,7 @@ class FolderGlyph extends StatelessWidget {
             left: 0,
             top: 0,
             width: w * 0.42,
-            height: h * 0.3,
+            height: s * 0.3,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color.back,
@@ -207,7 +223,7 @@ class FolderGlyph extends StatelessWidget {
             ),
           ),
           Positioned.fill(
-            top: h * 0.16,
+            top: s * 0.16,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color.back,
@@ -216,7 +232,7 @@ class FolderGlyph extends StatelessWidget {
             ),
           ),
           Positioned.fill(
-            top: h * 0.42,
+            top: s * 0.42,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color.front,
@@ -227,7 +243,7 @@ class FolderGlyph extends StatelessWidget {
                   : Center(
                       child: BnPathIcon(
                         icon!.path,
-                        size: h * 0.3,
+                        size: s * 0.3,
                         color: color.ink,
                         strokeWidth: 2,
                       ),

@@ -72,6 +72,25 @@ class DocumentGrid extends StatelessWidget {
     };
   }
 
+  /// The covers' columns, width and gap in a grid [width] across. Folders
+  /// use the same, so a folder is as wide as a notebook beside or above it
+  /// whatever the cover size and whether the quick notes board is shown.
+  static ({int columns, double tileWidth, double gap}) layout(
+    BuildContext context,
+    double width,
+  ) {
+    final wide = HomeChrome.isWide(context);
+    // phones: two covers a row, three from 480 dp, closer together
+    final phone = HomeChrome.isPhone(context);
+    final gap = phone ? 12.0 : 18.0;
+    final minWidth = minCoverWidth(stows.homeCoverSize.value, wide: wide);
+    final columns = phone
+        ? (MediaQuery.sizeOf(context).width >= 480 ? 3 : 2)
+        : ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
+    final tileWidth = (width - gap * (columns - 1)) / columns;
+    return (columns: columns, tileWidth: tileWidth, gap: gap);
+  }
+
   @override
   Widget build(BuildContext context) {
     final isList = !forceGrid && stows.homeLayout.value == HomeLayout.list;
@@ -99,16 +118,11 @@ class DocumentGrid extends StatelessWidget {
     final withNew = onNew != null;
     return SliverLayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.crossAxisExtent;
-        final wide = HomeChrome.isWide(context);
-        // phones: two covers a row, three from 480 dp, closer together
         final phone = HomeChrome.isPhone(context);
-        final gap = phone ? 12.0 : 18.0;
-        final minWidth = minCoverWidth(stows.homeCoverSize.value, wide: wide);
-        final columns = phone
-            ? (MediaQuery.sizeOf(context).width >= 480 ? 3 : 2)
-            : ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
-        final tileWidth = (width - gap * (columns - 1)) / columns;
+        final (:columns, :tileWidth, :gap) = layout(
+          context,
+          constraints.crossAxisExtent,
+        );
         // the cover (3:4), then the title and date under it, which grow
         // with the text size
         final tileHeight =
