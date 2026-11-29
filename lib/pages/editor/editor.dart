@@ -2870,23 +2870,6 @@ class EditorState extends State<Editor> {
       // a new stroke begins
       tool.onDragStart(position, page, dragPageIndex!, currentPressure);
     } else if (tool is Eraser) {
-      // the eraser's way cleared out of the page as it was, see
-      // [EditorPage.strokesBeforeErase]: only where that's what erasing
-      // does (every kind of ink erased, on every layer)
-      final filter = stows.eraserFilter.value;
-      page.dropEraseShots();
-      if (Eraser.precise &&
-          const ['pen', 'pencil', 'highlighter'].every(filter.contains) &&
-          page.strokes.every((stroke) => page.isLayerEditable(stroke.layer))) {
-        page
-          ..strokesBeforeErase = List.of(page.strokes)
-          ..eraseRadius =
-              Eraser.screenRadius /
-              max(_transformationController.value.approxScale, 0.05)
-          ..eraseLine = (Path()
-            ..moveTo(position.dx, position.dy)
-            ..lineTo(position.dx + 0.01, position.dy));
-      }
       // erasing starts at the very first touch, not on the first move
       final erased = tool.erase(
         page.strokes,
@@ -2896,7 +2879,6 @@ class EditorState extends State<Editor> {
         only: (stroke) => page.isLayerEditable(stroke.layer),
       );
       page.eraserRing = position;
-      page.eraseLine?.lineTo(position.dx, position.dy);
       page.currentStrokeTick.value++;
       if (erased) {
         page.redrawStrokes();
@@ -3022,7 +3004,6 @@ class EditorState extends State<Editor> {
         only: (stroke) => page.isLayerEditable(stroke.layer),
       );
       page.eraserRing = position;
-      page.eraseLine?.lineTo(position.dx, position.dy);
       page.currentStrokeTick.value++;
       // the ring is on its own layer: the ink only repaints if it changed
       if (erased) {
@@ -3296,24 +3277,6 @@ class EditorState extends State<Editor> {
     if (page.eraserRing != null) {
       page.eraserRing = null;
       page.currentStrokeTick.value++;
-    }
-    if (page.strokesBeforeErase != null) {
-      // The screen as it is kept as a picture on this frame, then the pieces
-      // the eraser cut are drawn behind it till they're ready to show.
-      page
-        ..dropEraseShots()
-        ..eraseShots = {};
-      page.redrawStrokes();
-      final before = page.strokesBeforeErase;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        // (unless erasing again already)
-        if (!identical(page.strokesBeforeErase, before)) return;
-        page
-          ..strokesBeforeErase = null
-          ..eraseLine = null;
-        page.redrawStrokes();
-      });
-      WidgetsBinding.instance.scheduleFrame();
     }
     bool shouldSave = true;
     _drawHoldTimer?.cancel();

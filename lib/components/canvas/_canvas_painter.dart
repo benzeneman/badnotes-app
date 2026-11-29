@@ -31,7 +31,7 @@ class CanvasPainter extends CustomPainter {
     required this.pageIndex,
     required this.totalPages,
     required this.showPageIndicator,
-    required List<Stroke> strokes,
+    required this.strokes,
     required this.currentStroke,
     required this.laserStrokes,
     required this.currentSelection,
@@ -49,7 +49,7 @@ class CanvasPainter extends CustomPainter {
     this.tier,
     this.frontImages = const [],
     this.topTier = true,
-  }) : _strokes = strokes;
+  });
 
   /// Only the writing in this gap between the [frontImages] (see
   /// [EditorPage.tierOf]); null for all. Takes the place of
@@ -119,13 +119,7 @@ class CanvasPainter extends CustomPainter {
   final bool showPageIndicator;
 
   /// The page's finished strokes.
-  final List<Stroke> _strokes;
-
-  /// The page's strokes; while the precise eraser is pressed down, as they
-  /// were when it touched (see [EditorPage.strokesBeforeErase]).
-  List<Stroke> get strokes => identical(_strokes, page.strokes)
-      ? (page.strokesBeforeErase ?? _strokes)
-      : _strokes;
+  final List<Stroke> strokes;
 
   /// The stroke being written, if any.
   final Stroke? currentStroke;
@@ -151,18 +145,7 @@ class CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (paintInk && page.eraseLine != null) {
-      // the precise eraser pressed down: the page as it was, its way
-      // cleared out (see [EditorPage.strokesBeforeErase])
-      if (page.eraseShots != null) {
-        // just lifted: kept as a picture of the screen, see [_afterErase]
-        _snapshotErase();
-      }
-      _paintErasing(canvas);
-    } else if (paintInk && _afterErase(canvas, size)) {
-    } else if (paintInk && !_paintPinchPicture(canvas, size)) {
-      _paintInk(canvas, size);
-    }
+    if (paintInk && !_paintPinchPicture(canvas, size)) _paintInk(canvas, size);
     if (!paintOverlays) return;
     for (final stroke in laserStrokes) _drawLaserStroke(canvas, stroke);
     // the stroke being drawn lives in [CurrentStrokePainter] so finished
@@ -172,112 +155,6 @@ class CanvasPainter extends CustomPainter {
     }
     _drawPageIndicator(canvas, size);
     _drawSearchHighlights(canvas, size);
-  }
-
-  /// The page as it was when the precise eraser touched, from its images,
-  /// with the eraser's way cleared out of it.
-  void _paintErasing(Canvas canvas) {
-    canvas.saveLayer(null, Paint());
-    _paintInk(canvas, page.size);
-    canvas.drawPath(
-      page.eraseLine!,
-      Paint()
-        ..style = .stroke
-        ..strokeWidth = page.eraseRadius * 2
-        ..strokeCap = .round
-        ..strokeJoin = .round
-        ..blendMode = .clear,
-    );
-    canvas.restore();
-  }
-
-  /// Which painter of the page this is, for [EditorPage.eraseShots].
-  Object get _shotKey => (onlyLayer, onFrontImages, tier);
-
-  /// The part of the page on screen, as [_paintErasing] shows it, kept in
-  /// [EditorPage.eraseShots] as the eraser lifts.
-  void _snapshotErase() {
-    final shots = page.eraseShots!;
-    final visible = page.visibleArea.value?.intersect(Offset.zero & page.size);
-    final scale = pixelScale;
-    if (shots.containsKey(_shotKey) ||
-        visible == null ||
-        visible.isEmpty ||
-        scale == null ||
-        !scale.isFinite ||
-        scale <= 0) {
-      return;
-    }
-    final width = (visible.width * scale).ceil();
-    final height = (visible.height * scale).ceil();
-    if (width * height > 12000000) return;
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder)
-      ..scale(scale)
-      ..translate(-visible.left, -visible.top)
-      ..clipRect(visible);
-    _paintErasing(canvas);
-    final picture = recorder.endRecording();
-    try {
-      shots[_shotKey] = (
-        image: picture.toImageSync(width, height),
-        area: visible,
-        scale: scale,
-        since: DateTime.now(),
-      );
-    } finally {
-      picture.dispose();
-    }
-  }
-
-  /// Set while ink is drawn stroke by stroke where it changed: what's new
-  /// isn't in the page's images or tiles yet.
-  static var _drewChanges = false;
-
-  /// Just after the precise eraser lifted: the screen as it showed while
-  /// erasing, till the page's images and tiles have the pieces it cut. The
-  /// pieces drawn stroke by stroke meanwhile took the tablet's GPU 200-650
-  /// ms a frame for a second or two on a scribbled page. The page is drawn
-  /// as usual but not shown, so its images and tiles are made; once
-  /// nothing on screen is drawn stroke by stroke any more, it's shown.
-  /// Whether the picture was drawn.
-  bool _afterErase(Canvas canvas, Size size) {
-    final shots = page.eraseShots;
-    if (shots == null) return false;
-    final shot = shots[_shotKey];
-    if (shot == null) return false;
-    final visible = page.visibleArea.value?.intersect(Offset.zero & page.size);
-    var done =
-        visible != shot.area ||
-        pixelScale != shot.scale ||
-        DateTime.now().difference(shot.since) > const Duration(seconds: 3);
-    if (!done) {
-      final recorder = ui.PictureRecorder();
-      _drewChanges = false;
-      _paintInk(Canvas(recorder), size);
-      recorder.endRecording().dispose();
-      done = !_drewChanges;
-    }
-    if (done) {
-      // As usual from now, this frame too: the picture let go of first and
-      // then drawn, that frame showed no ink at all, a flash of an empty
-      // page after every erase.
-      shots.remove(_shotKey)?.image.dispose();
-      if (shots.isEmpty) page.eraseShots = null;
-      return false;
-    }
-    canvas.drawImageRect(
-      shot.image,
-      Rect.fromLTWH(
-        0,
-        0,
-        shot.image.width.toDouble(),
-        shot.image.height.toDouble(),
-      ),
-      shot.area,
-      Paint()..filterQuality = .medium,
-    );
-    return true;
   }
 
   /// Set while [_pinchPicture] draws: the whole page from its images, not
@@ -576,7 +453,6 @@ class CanvasPainter extends CustomPainter {
         // once, quick for the GPU however many there are.
         final area = visible.inflate(8 / scale);
         if (_quickToDraw(area)) {
-          _drewChanges = true;
           canvas.save();
           canvas.clipRect(area);
           drawArea(canvas, scale, area);
@@ -678,9 +554,6 @@ class CanvasPainter extends CustomPainter {
               drawImage(image);
             }
           }
-          if (layer.inHole.isNotEmpty || layer.over.isNotEmpty) {
-            _drewChanges = true;
-          }
           if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
             canvas.save();
             canvas.clipPath(hole, doAntiAlias: false);
@@ -768,7 +641,6 @@ class CanvasPainter extends CustomPainter {
     }
 
     // exports have no pixel scale: there, lines are drawn as wide as they are
-    _drewChanges = true;
     _drawScale = pixelScale ?? 1000;
     _drawNonHighlighterStrokes(canvas, inkUnder);
     _drawHighlighterStrokes(canvas, layerHighlighters);
@@ -784,10 +656,6 @@ class CanvasPainter extends CustomPainter {
   bool shouldRepaint(CanvasPainter oldDelegate) {
     return pixelScale != oldDelegate.pixelScale ||
         inkCache != oldDelegate.inkCache ||
-        // the precise eraser's way grows on every move, and just after it
-        // lifts, the page is checked till its images are ready
-        page.eraseLine != null ||
-        page.eraseShots != null ||
         // a stroke being written (or just finished) changes every move
         (paintCurrentStroke &&
             (currentStroke != null || oldDelegate.currentStroke != null)) ||
@@ -1363,7 +1231,6 @@ class CanvasPainter extends CustomPainter {
         canvas.drawImageRect(image, tile.from, tile.to, paint);
       }
       if (!tile.direct && tile.over.isEmpty) continue;
-      _drewChanges = true;
       canvas.save();
       canvas.clipRect(tile.to, doAntiAlias: false);
       _drawScale = scale;

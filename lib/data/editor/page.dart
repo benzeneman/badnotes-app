@@ -90,36 +90,6 @@ class EditorPage extends ChangeNotifier implements HasSize {
   /// The eraser's position on this page while it is pressed down.
   Offset? eraserRing;
 
-  /// While the precise eraser is pressed down: the strokes as they were when
-  /// it touched, drawn from the images already made of them, with
-  /// [eraseLine] cleared out. Drawn as the pieces it cut instead, the
-  /// changed parts of a scribbled page zoomed in were drawn stroke by
-  /// stroke on every frame: 450-620 ms a frame on the tablet's GPU. The
-  /// pieces are drawn once the eraser lifts.
-  List<Stroke>? strokesBeforeErase;
-
-  /// The precise eraser's way while pressed down, [eraseRadius] wide on
-  /// each side.
-  Path? eraseLine;
-  var eraseRadius = 0.0;
-
-  /// Just after the precise eraser lifted: the screen as it showed, for each
-  /// painter of the page, till the pieces it cut are in the page's images
-  /// and tiles (see [CanvasPainter]). Empty on the frame it lifts, while
-  /// they're taken.
-  Map<Object, ({ui.Image image, Rect area, double scale, DateTime since})>?
-  eraseShots;
-
-  void dropEraseShots() {
-    for (final shot
-        in eraseShots?.values ??
-            const <
-              ({ui.Image image, Rect area, double scale, DateTime since})
-            >[]) {
-      shot.image.dispose();
-    }
-    eraseShots = null;
-  }
 
   /// Set when the page was sent to the note's trash on removal, as opposed
   /// to simply being blank.
