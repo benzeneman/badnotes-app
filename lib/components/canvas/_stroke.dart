@@ -14,6 +14,7 @@ import 'package:badnotes/components/canvas/_rectangle_stroke.dart';
 import 'package:badnotes/components/canvas/shape_style.dart';
 import 'package:badnotes/data/extensions/list_extensions.dart';
 import 'package:badnotes/data/extensions/point_extensions.dart';
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/data/tools/tape_pattern.dart';
 import 'package:sbn/has_size.dart';
 import 'package:sbn/tool_id.dart';
@@ -1825,7 +1826,7 @@ class Stroke {
         (toolId != .ballpointPen && points.length < trianglesFrom)) {
       return null;
     }
-    return _inkVertices ??= () {
+    return _inkVertices ??= LagRecorder.span('triangles for a stroke', () {
       final reused = _tri == null ? _reusedTriangles() : null;
       if (reused != null) inkFromCut = true;
       final made = _tri ??= reused ?? _triangles();
@@ -1838,7 +1839,7 @@ class Stroke {
         ui.VertexMode.triangles,
         Float32List.sublistView(made.buf, 0, made.used),
       );
-    }();
+    });
   }
 
   /// The triangles of [inkVertices], and for each step along the line where
@@ -2366,25 +2367,39 @@ class Stroke {
         }.contains(toolId)) {
       return null;
     }
-    // by version: working out the whole outline only to tell if the pieces
-    // are still right doubled the time each piece of an erased scribble took
-    if (_areaPiecesOf == _version) return _areaPieces;
-    const piece = 120, overlap = 6;
-    final pieces = <({Rect area, Path path})>[];
-    for (var at = 0; at < points.length - overlap; at += piece) {
-      final to = min(at + piece, points.length);
-      final path = livePiece(
-        max(at - overlap, 0),
-        points.length - to < overlap * 2 ? points.length : to,
-      ).highQualityPath;
-      pieces.add((area: path.getBounds(), path: path));
-      if (points.length - to < overlap * 2) break;
-    }
-    _areaPiecesOf = _version;
-    return _areaPieces = pieces;
+    // Keyed on the points and look, not the version: the eraser's holes bump
+    // the version but don't change the outline (they're clipped out of it
+    // separately), and rebuilding every piece's outline on every move of the
+    // eraser over a filled page took ~100-500 ms a move.
+    final key = Object.hash(
+      points.length,
+      points.isEmpty ? 0 : identityHashCode(points.first),
+      points.isEmpty ? 0 : identityHashCode(points.last),
+      options.size,
+      speedInk,
+      nib2,
+      steadyLine,
+      steady2,
+    );
+    if (_areaPiecesOf == key) return _areaPieces;
+    return LagRecorder.span('outline pieces for a stroke', () {
+      const piece = 120, overlap = 6;
+      final pieces = <({Rect area, Path path})>[];
+      for (var at = 0; at < points.length - overlap; at += piece) {
+        final to = min(at + piece, points.length);
+        final path = livePiece(
+          max(at - overlap, 0),
+          points.length - to < overlap * 2 ? points.length : to,
+        ).highQualityPath;
+        pieces.add((area: path.getBounds(), path: path));
+        if (points.length - to < overlap * 2) break;
+      }
+      _areaPiecesOf = key;
+      return _areaPieces = pieces;
+    });
   }
 
-  int? _areaPiecesOf;
+  Object? _areaPiecesOf;
   List<({Rect area, Path path})>? _areaPieces;
 
   /// Points [from] to [to] of this live stroke as a stroke of their own. A

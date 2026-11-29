@@ -544,25 +544,31 @@ class CanvasPainter extends CustomPainter {
           void Function(List<Stroke> strokes, Rect? area) drawStrokes,
         ) {
           final image = layer.image;
-          if (image != null) {
-            if (layer.outsideHole case final outside?) {
-              canvas.save();
-              canvas.clipPath(outside, doAntiAlias: false);
-              drawImage(image);
-              canvas.restore();
-            } else {
-              drawImage(image);
-            }
-          }
           // The one picture of the whole page a pinch zooms (see
-          // [_pinchPicture]): the baked image, plus the strokes changed or
-          // added since it was baked ([inHole], [over]) drawn live when
-          // they're light, so writing or erasing a few words and then pinching
-          // shows them instead of dropping them. The picture is rebuilt only
-          // when the ink changes ([_inkSignature]), so this costs one frame,
-          // not the hold. A heavy page's giant holed stroke is left to bake,
-          // not clipped into the 4 MP picture (a hitch).
+          // [_pinchPicture]), built once per ink change and shown stretched
+          // through the pinch: the baked image, with the eraser's
+          // not-yet-baked holes cleared out of it as round holes (in one
+          // layer the whole page, so no tile seams/grid), plus a few light
+          // just-changed strokes. So writing or erasing and then zooming
+          // shows the change instead of dropping it, and a heavy page's giant
+          // holed stroke isn't clipped into the 4 MP picture (a hitch).
           if (_wholePage) {
+            if (image != null) {
+              final newHoles = layer.newHoles;
+              if (newHoles.isNotEmpty) {
+                canvas.saveLayer(Offset.zero & page.size, Paint());
+                drawImage(image);
+                _cutNewHoles(canvas, newHoles);
+                canvas.restore();
+              } else if (layer.outsideHole case final outside?) {
+                canvas.save();
+                canvas.clipPath(outside, doAntiAlias: false);
+                drawImage(image);
+                canvas.restore();
+              } else {
+                drawImage(image);
+              }
+            }
             if (_looseQuickForPinch([...layer.inHole, ...layer.over])) {
               if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
                 canvas.save();
@@ -573,6 +579,16 @@ class CanvasPainter extends CustomPainter {
               drawStrokes(layer.over, null);
             }
             return;
+          }
+          if (image != null) {
+            if (layer.outsideHole case final outside?) {
+              canvas.save();
+              canvas.clipPath(outside, doAntiAlias: false);
+              drawImage(image);
+              canvas.restore();
+            } else {
+              drawImage(image);
+            }
           }
           if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
             canvas.save();
