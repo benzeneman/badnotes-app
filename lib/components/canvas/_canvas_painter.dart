@@ -1090,14 +1090,12 @@ class CanvasPainter extends CustomPainter {
       // Only [area] is drawn (a tile, or where the eraser has been).
       final there = only.intersect(bounds);
       if (there.isEmpty) return;
-      // Lots of SMALL holes (erasing zoomed right in): clear the eraser's way
-      // out of the ink as stroked lines in a layer over this area — the GPU
-      // strokes a line cheaply however long it is. Clipping to a path of
-      // hundreds of tiny ovals instead, it scan-converted the whole path every
-      // frame (~130 ms at max zoom). Big holes (zoomed out) clip cheaply from
-      // the kept region (built once, grown hole by hole) with no layer, which
-      // keeps the eraser snappy there (a layer per stroke lagged it).
-      if (stroke.holes.length > 48 && stroke.holes.last.radius < 14) {
+      if (_clearsManySmallHoles(stroke)) {
+        // Lots of SMALL holes (erasing zoomed right in): clear the eraser's
+        // way out of the ink as stroked lines in a layer over this area — the
+        // GPU strokes a line cheaply however long it is. Clipping to a path of
+        // hundreds of tiny ovals instead, it scan-converted the whole path
+        // every frame (~130 ms at max zoom, and ~1 s building it on a zoom).
         canvas.save();
         canvas.clipRect(there);
         canvas.saveLayer(there, Paint());
@@ -1109,11 +1107,25 @@ class CanvasPainter extends CustomPainter {
         canvas.restore();
         return;
       }
+      // Big holes (zoomed out) clip cheaply from the kept region (built once,
+      // grown hole by hole) with no layer, which keeps the eraser snappy there
+      // (a layer per stroke lagged it).
       final kept = stroke.keptRegion(bounds);
       canvas.save();
       canvas.clipRect(there);
       if (kept != null) canvas.clipPath(kept);
       draw();
+      canvas.restore();
+      return;
+    }
+    // The whole stroke (baked into the page image, or drawn without tiles):
+    // the same, a layer for many small holes, else the kept-region clip.
+    if (_clearsManySmallHoles(stroke)) {
+      canvas.saveLayer(bounds, Paint());
+      draw();
+      for (final (path, radius) in _holePaths(stroke)) {
+        canvas.drawPath(path, _clearHole(radius));
+      }
       canvas.restore();
       return;
     }
@@ -1133,6 +1145,12 @@ class CanvasPainter extends CustomPainter {
     }
     canvas.restore();
   }
+
+  /// Whether to clear [stroke]'s holes as stroked lines in a layer (many
+  /// small holes, from erasing zoomed in) rather than clip to its kept region
+  /// (a path of that many tiny ovals is slow to build and to clip by).
+  static bool _clearsManySmallHoles(Stroke stroke) =>
+      stroke.holes.length > 48 && stroke.holes.last.radius < 14;
 
   void _drawPencilStroke(Canvas canvas, Stroke stroke, Color color) =>
       paintGraphite(canvas, stroke, color, scale: _drawScale);
