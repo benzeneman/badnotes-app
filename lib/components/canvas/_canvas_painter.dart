@@ -186,7 +186,7 @@ class CanvasPainter extends CustomPainter {
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
       Offset.zero & size,
-      Paint()..filterQuality = .medium,
+      Paint()..filterQuality = _imageQuality,
     );
     return true;
   }
@@ -533,7 +533,7 @@ class CanvasPainter extends CustomPainter {
             ),
             Rect.fromLTWH(0, 0, image.width / scale, image.height / scale),
             // smoother when drawn smaller than it was made
-            Paint()..filterQuality = .medium,
+            Paint()..filterQuality = _imageQuality,
           );
         }
 
@@ -934,6 +934,18 @@ class CanvasPainter extends CustomPainter {
   /// Screen pixels per unit of the page that ink is being drawn at now.
   static double _drawScale = 1;
 
+  /// How smoothly images are scaled when drawn. While erasing, zooming,
+  /// panning or pinching, low (bilinear): medium (trilinear, with mipmaps)
+  /// resampled every image on every frame and cost the GPU hundreds of ms a
+  /// frame on a busy page. Sharp again (medium) the moment it settles.
+  static ui.FilterQuality get _imageQuality =>
+      InkCache.erasing.value ||
+          InkCache.pinchZoom.value ||
+          InkCache.moving.value ||
+          InkCache.zooming
+      ? ui.FilterQuality.low
+      : ui.FilterQuality.medium;
+
   /// A line [width] units wide, drawn at [scale] pixels per unit: lines
   /// thinner than a pixel are drawn a pixel wide but see-through, as much
   /// as they cover it. Drawn at their own width, the GPU made them a whole
@@ -1027,7 +1039,7 @@ class CanvasPainter extends CustomPainter {
             done.image.height.toDouble(),
           ),
           done.area,
-          Paint()..filterQuality = .medium,
+          Paint()..filterQuality = _imageQuality,
         );
         return;
       }
@@ -1295,7 +1307,7 @@ class CanvasPainter extends CustomPainter {
     // Hard edges: smoothed, two tiles side by side each half covered the
     // pixels where they meet, and a faint line showed through the ink.
     final paint = Paint()
-      ..filterQuality = .medium
+      ..filterQuality = _imageQuality
       ..isAntiAlias = false;
     for (final tile in draws) {
       if (tile.image case final image?) {
