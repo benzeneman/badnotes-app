@@ -1326,8 +1326,12 @@ class _InkImage {
     if (loose == 0 && _dirty.isEmpty && _latest.length == _strokes.length) {
       return;
     }
+    // Strokes changed in place (the precise eraser's holes, an undo) bake
+    // soon, so a pinch right after isn't drawn from an image without them;
+    // strokes only added on top wait longer, so writing doesn't bake every
+    // few letters.
     _bakeTimer = Timer(
-      Duration(milliseconds: loose >= _maxLoose ? 60 : 450),
+      Duration(milliseconds: loose >= _maxLoose || _dirty.isNotEmpty ? 90 : 450),
       _bake,
     );
   }

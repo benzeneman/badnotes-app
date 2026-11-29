@@ -544,6 +544,16 @@ class CanvasPainter extends CustomPainter {
           void Function(List<Stroke> strokes, Rect? area) drawStrokes,
         ) {
           final image = layer.image;
+          // The one picture of the whole page a pinch zooms (see
+          // [_pinchPicture]): only the baked image, never the strokes
+          // changed since it was baked drawn live (clipped). A page erased
+          // a few times had a dozen holed strokes clipped into the 4 MP
+          // picture, a 600 ms hitch the first time it was pinched; the
+          // changes show a frame later, once baked into the image.
+          if (_wholePage) {
+            if (image != null) drawImage(image);
+            return;
+          }
           if (image != null) {
             if (layer.outsideHole case final outside?) {
               canvas.save();
