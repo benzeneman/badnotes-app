@@ -179,6 +179,37 @@ class ZoomBench {
     await done.future;
   }
 
+  /// One pinch from the zoom now to [target] around the middle, eased,
+  /// then lifted.
+  Future<void> _pinchTo(double target, Duration time) {
+    final from = controller.value.clone();
+    final scale0 = from.getMaxScaleOnAxis();
+    final size = viewport();
+    final mid = Vector3(size.width / 2, size.height / 2, 0);
+    begin();
+    final done = Completer<void>();
+    Duration? t0;
+    void frame(Duration now) {
+      t0 ??= now;
+      final t = min((now - t0!).inMicroseconds / time.inMicroseconds, 1.0);
+      final eased = t < 0.5 ? 2 * t * t : 1 - pow(-2 * t + 2, 2) / 2;
+      final scale = scale0 + (target - scale0) * eased;
+      controller.value =
+          Matrix4.translation(
+            (from.getTranslation() - mid) * (scale / scale0) + mid,
+          )..scaleByDouble(scale, scale, scale, 1);
+      if (t >= 1) {
+        done.complete();
+        return;
+      }
+      SchedulerBinding.instance.scheduleFrameCallback(frame);
+    }
+
+    SchedulerBinding.instance.scheduleFrameCallback(frame);
+    SchedulerBinding.instance.scheduleFrame();
+    return done.future.then((_) => end());
+  }
+
   Future<void> _run(Directory dir, Map<String, dynamic> options) async {
     final phases = <String, List<FrameTiming>>{};
     var phase = 'pinching';
@@ -211,6 +242,23 @@ class ZoomBench {
         Duration(milliseconds: (options['afterMs'] as num?)?.toInt() ?? 1500),
       );
       phase = 'pinching';
+    }
+    // steps: [[zoom, ms], ...] each its own pinch to that zoom around the
+    // middle, lifted, then `gapMs` (1500) before the next, measured as
+    // "pinch to <zoom>" and "after <zoom>"; instead of the in-out cycles
+    if (options['steps'] case final List<dynamic> steps) {
+      final gap = Duration(
+        milliseconds: (options['gapMs'] as num?)?.toInt() ?? 1500,
+      );
+      for (final step in steps.cast<List<dynamic>>()) {
+        final target = (step[0] as num).toDouble();
+        final ms = (step[1] as num).toInt();
+        phase = 'pinch to $target';
+        await _pinchTo(target, Duration(milliseconds: ms));
+        phase = 'after $target';
+        await Future<void>.delayed(gap);
+      }
+      options = {...options, 'pinch': false};
     }
     final doPinch = options['pinch'] != false;
 
