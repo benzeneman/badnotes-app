@@ -2354,8 +2354,13 @@ class Stroke {
   /// in tiles: a stroke across the page (a scribble of thousands of points)
   /// was drawn whole into every tile, which made each slow to come and the
   /// page stayed blurry. A tile draws only the pieces on it.
+  ///
+  /// Short pieces: the GPU fills an outline by covering the area around it
+  /// once for each of its turns, so a long piece of a scribble (its loops
+  /// up and down the page) covered the page over and over. With pieces of
+  /// 120 points, a tile of a scribbled page took 100-270 ms.
   List<({Rect area, Path path})>? get areaPieces {
-    if (points.length < 240 ||
+    if (points.length < 80 ||
         _inkLine != .solid ||
         clips.isNotEmpty ||
         !const {
@@ -2369,7 +2374,7 @@ class Stroke {
     // by version: working out the whole outline only to tell if the pieces
     // are still right doubled the time each piece of an erased scribble took
     if (_areaPiecesOf == _version) return _areaPieces;
-    const piece = 120, overlap = 6;
+    const piece = 40, overlap = 6;
     final pieces = <({Rect area, Path path})>[];
     for (var at = 0; at < points.length - overlap; at += piece) {
       final to = min(at + piece, points.length);

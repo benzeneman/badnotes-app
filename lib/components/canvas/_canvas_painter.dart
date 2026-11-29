@@ -943,6 +943,21 @@ class CanvasPainter extends CustomPainter {
         _drawPencilStroke(canvas, stroke, color);
         return;
       }
+      // just written: the image made while it was written, if sharp enough
+      if (_LongStroke.finished(stroke, color, _drawScale) case final done?) {
+        canvas.drawImageRect(
+          done.image,
+          Rect.fromLTWH(
+            0,
+            0,
+            done.image.width.toDouble(),
+            done.image.height.toDouble(),
+          ),
+          done.area,
+          Paint()..filterQuality = .medium,
+        );
+        return;
+      }
       if (live && !_Outlines.ready(stroke)) {
         canvas.drawPath(
           stroke.centerlinePath,
@@ -2087,5 +2102,61 @@ class _LongStroke {
   static void release() {
     _current?.dispose();
     _current = null;
+  }
+
+  /// Strokes just written, with the images they were written into: the
+  /// last two.
+  static final _done =
+      <({Stroke stroke, int version, Color color, double pixels, ui.Image image, Rect area})>[];
+
+  /// The image of [stroke], written just now, to draw it from at [pixels]
+  /// per page unit; null if there's none that sharp, or the stroke changed.
+  ///
+  /// Drawn again as its outline once the pen lifts, a scribble crossing
+  /// itself hundreds of times took the GPU 100-350 ms a frame until it was
+  /// in the page's image, and as long again to put it there: an outline is
+  /// filled by covering its whole area once for each of its turns. Pro
+  /// apps keep the "wet" ink that was drawn and dry it into the page as it
+  /// is; this does the same, until the page is drawn sharper (zoomed in).
+  static ({ui.Image image, Rect area})? finished(
+    Stroke stroke,
+    Color color,
+    double pixels,
+  ) {
+    final current = _current;
+    if (current != null &&
+        identical(current.stroke, stroke) &&
+        !identical(Pen.currentStroke, stroke)) {
+      // the pen lifted: the end of the line into the image too, then kept
+      _current = null;
+      final n = stroke.length;
+      if (current.image != null &&
+          current.keep(
+            stroke.livePiece(max(current.keptTo - overlap, 0), n),
+          )) {
+        _done.add((
+          stroke: stroke,
+          version: stroke.version,
+          color: current.color,
+          pixels: current.pixels,
+          image: current.image!,
+          area: current.area,
+        ));
+        if (_done.length > 2) _done.removeAt(0).image.dispose();
+      } else {
+        current.dispose();
+      }
+    }
+    if (_done.isEmpty) return null;
+    for (final done in _done) {
+      if (identical(done.stroke, stroke)) {
+        return done.version == stroke.version &&
+                done.color == color &&
+                done.pixels >= pixels * 0.95
+            ? (image: done.image, area: done.area)
+            : null;
+      }
+    }
+    return null;
   }
 }

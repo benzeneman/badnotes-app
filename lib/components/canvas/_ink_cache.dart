@@ -637,7 +637,13 @@ class _Tiles {
     // frame all through a scroll (10 ms of a frame on a tablet). The page's
     // whole image (or a coarser tile) shows meanwhile, and the tiles come
     // once it stops.
-    final atOnce = InkCache.zooming
+    // Fingers zooming: none. The page shows as one picture then, and a
+    // tile of a scribbled page took the GPU 100-270 ms, every frame of the
+    // pinch waiting on it (zoom benchmark: zooming out all the way after
+    // zooming in, 6 frames in 1.5 s).
+    final atOnce = InkCache.pinchZoom.value
+        ? 0
+        : InkCache.zooming
         ? (zoomingIn ? 2 : 0)
         : InkCache.moving.value && panning
         ? 0
