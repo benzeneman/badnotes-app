@@ -785,6 +785,10 @@ class CanvasPainter extends CustomPainter {
   bool shouldRepaint(CanvasPainter oldDelegate) {
     return pixelScale != oldDelegate.pixelScale ||
         inkCache != oldDelegate.inkCache ||
+        // the precise eraser's way grows on every move, and just after it
+        // lifts, the page is checked till its images are ready
+        page.eraseLine != null ||
+        page.eraseShots != null ||
         // a stroke being written (or just finished) changes every move
         (paintCurrentStroke &&
             (currentStroke != null || oldDelegate.currentStroke != null)) ||

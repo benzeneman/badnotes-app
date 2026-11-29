@@ -336,7 +336,7 @@ class _InnerCanvasState extends State<InnerCanvas>
     }) => CanvasPainter(
       repaint: inkRepaint,
       invert: invert,
-      strokes: page.strokesBeforeErase ?? page.strokes,
+      strokes: page.strokes,
       laserStrokes: page.laserStrokes,
       currentStroke: widget.currentStroke,
       currentSelection: widget.currentSelection,
