@@ -39,10 +39,6 @@ class Eraser extends Tool {
   /// Pieces left over by precise erasing during this drag.
   final List<Stroke> _added = [];
 
-  /// The widest pen stroke cut into pieces during this drag: it goes
-  /// wherever its middle line came near the eraser, as wide as it is.
-  double cutSize = 0;
-
   new({this.size = 10});
 
   @override
@@ -142,7 +138,6 @@ class Eraser extends Tool {
           stroke is RectangleStroke;
       final pieces = whole ? <Stroke>[] : stroke.eraseAlong(from, to, radius);
       if (pieces == null) continue;
-      if (!whole) cutSize = max(cutSize, stroke.options.size);
 
       strokes.replaceRange(i, i + 1, pieces);
       if (!_added.remove(stroke)) _removed.add(stroke);
@@ -170,7 +165,6 @@ class Eraser extends Tool {
     final added = List.of(_added);
     _removed = [];
     _added.clear();
-    cutSize = 0;
     if (removed.isEmpty) return null;
     if (added.isEmpty) return HistoricDelete(strokes: removed, images: []);
     return HistoricReplace(removed: removed, added: added);

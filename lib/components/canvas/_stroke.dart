@@ -2926,11 +2926,12 @@ class Stroke {
   /// or null if the stroke wasn't touched.
   List<Stroke>? eraseAlong(Offset a, Offset b, double radius) {
     if (points.length < 2) return touchedBy(a, b, radius) ? [] : null;
-    // Points this close to the eraser go. Half the stroke's width beyond
-    // its edge took away a whole thick highlighter's neighbouring rows the
-    // eraser never touched; a quarter, with round ends, cuts about where
-    // the eraser went.
-    final r = radius + options.size / 4;
+    // Points this close to the eraser go, and the eraser's round holes trim
+    // the rest exactly where it went, as a pixel eraser would. Cut further
+    // out (a quarter of the stroke's width beyond the eraser) with nothing
+    // trimmed, the pieces' ends stuck out of the gap as spikes, and the gap
+    // was wider than the eraser's way shown while erasing.
+    final r = radius;
     final r2 = r * r;
 
     // resample so no gap between points is wider than the eraser, but only
@@ -2980,9 +2981,52 @@ class Stroke {
         piecesSrc.last.add(denseSrc[j]);
       }
     }
-    if (!erasedAny) return null;
+    // the eraser's round holes along its way, for the ink next to the cut
+    final distance = (b - a).distance;
+    final steps = max(1, (distance / (radius * 0.5)).ceil());
+    final cuts = [
+      for (int i = 0; i <= steps; i++)
+        (center: Offset.lerp(a, b, i / steps)!, radius: radius),
+    ];
+    // only those on a piece's ink
+    List<({Offset center, double radius})> holesOn(List<PointVector> line) {
+      final reach = radius + options.size / 2 + 1;
+      return [
+        for (final h in cuts)
+          if (line.any(
+            (p) =>
+                (p.x - h.center.dx) * (p.x - h.center.dx) +
+                    (p.y - h.center.dy) * (p.y - h.center.dy) <=
+                reach * reach,
+          ))
+            h,
+      ];
+    }
+
+    if (!erasedAny) {
+      // only the edge of its ink: holes, not cut
+      final nibbled = holesOn(dense);
+      if (nibbled.isEmpty) return null;
+      final copy = this.copy()
+        ..drawOrder = drawOrder
+        ..speedInk = speedInk
+        ..nib2 = nib2
+        ..steadyLine = steadyLine
+        ..steady2 = steady2
+        ..flatEnds = flatEnds;
+      for (final h in nibbled) {
+        copy.addHole(h.center, h.radius);
+      }
+      return copy.erasedAway ? [] : [copy];
+    }
 
     final made = _eraserPieces(pieces, dense);
+    for (final piece in made) {
+      for (final h in holesOn(piece.points)) {
+        piece.addHole(h.center, h.radius);
+      }
+    }
+    made.removeWhere((piece) => piece.erasedAway);
     // each piece's ink away from the cuts is this stroke's, as it was
     if (shapeStyle == null && !isClosedShape) {
       final kept = [
