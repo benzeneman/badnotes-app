@@ -497,13 +497,23 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   /// The fingers lifted (or [ZoomBench]'s pinch ended).
   void _interactionEnded(ScaleEndDetails details) {
+    InkCache.pinchZoom.value = false;
     widget.onInteractionEnd?.call(details);
     _releaseOverscroll();
     _settle();
     // pick up the new zoom level once, not every frame
     _builtScale = widget._transformationController.value.approxScale;
-    if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+    // Built again once the zoom has settled, not on the frame the fingers
+    // lift, when every page built at once made a hitch.
+    if (!_settling) {
+      if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+    } else {
+      _rebuildWhenSettled = true;
+    }
   }
+
+  /// The pages are to be built again once [_settle] ends.
+  var _rebuildWhenSettled = false;
 
   /// A pinch the app plays itself, to measure zoom on the device (lag
   /// builds only).
@@ -609,6 +619,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       _lastScale = zoom;
       InkCache.markZooming();
     }
+    if (InteractiveCanvasViewer.pinching) InkCache.pinchZoom.value = true;
     _sharpenAfterZoom(widget._transformationController.value.approxScale);
     if (widget.board) return;
     // A snap to 100% still due from the start of a pinch (passing near 100%
@@ -616,13 +627,18 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     // mid-pinch: the zoom jumped back to 100%, then to the fingers' zoom on
     // their next move, 100% -> 200% -> 100% -> 250%. The fingers have it.
     _snapZoomTimer?.cancel();
-    if (InteractiveCanvasViewer.pinching || _settling) return;
+    // Kept in view while two fingers zoom too: the page went past the
+    // screen's edge with them and slid back over 150 ms once they lifted.
+    if (_settling) return;
     final scale = widget._transformationController.value.approxScale;
 
     // a zoom that ends up just off 100% goes to exactly 100% a moment later;
     // within 0.001 of it is rounding, not a real difference
     final diffFrom1 = (scale - 1).abs();
-    if (zoomLockedValue == null && diffFrom1 < 0.03 && diffFrom1 > 0.001) {
+    if (!InteractiveCanvasViewer.pinching &&
+        zoomLockedValue == null &&
+        diffFrom1 < 0.03 &&
+        diffFrom1 > 0.001) {
       _snapZoomTimer = Timer(const Duration(milliseconds: 200), () {
         if (!InteractiveCanvasViewer.fingersDown) resetZoom();
       });
@@ -723,6 +739,10 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     run.whenCompleteOrCancel(() {
       _settleAnimation.removeListener(step);
       _settling = false;
+      if (_rebuildWhenSettled && mounted) {
+        _rebuildWhenSettled = false;
+        if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+      }
     });
     run.then((_) {
       if (mounted) onTransformChanged();

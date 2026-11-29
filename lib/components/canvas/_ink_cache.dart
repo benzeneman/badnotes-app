@@ -50,6 +50,23 @@ class InkCache {
   /// that fits, a little soft, and sharp again once it stops: drawing every
   /// stroke on every frame of a pan made deep zoom stutter.
   static final moving = ValueNotifier(false);
+
+  /// Whether two fingers are zooming the pages, from their first change of
+  /// zoom until they lift: pages show one picture each meanwhile
+  /// ([CanvasPainter]).
+  static final pinchZoom = ValueNotifier(false);
+
+  /// The page's ink as one picture, made as a pinch begins and shown bigger
+  /// or smaller through it; kept for the next pinch while the ink is the
+  /// same ([pinchImageOf]).
+  ui.Image? pinchImage;
+  Object? pinchImageOf;
+
+  void dropPinchImage() {
+    pinchImage?.dispose();
+    pinchImage = null;
+    pinchImageOf = null;
+  }
   static Timer? _stopTimer;
 
   /// Whether the eraser is down: the ink changes on every frame then, and is
@@ -422,6 +439,7 @@ class InkCache {
 
   /// Lets go of the images, for when they can't be used for a while.
   void dispose() {
+    dropPinchImage();
     _visible?.removeListener(_visibleChanged);
     _visible = null;
     for (final tiles in _tiles.values) {
@@ -498,10 +516,9 @@ class _Tiles {
   /// Tiles being made, across all pages: each is a little work for the GPU,
   /// and many at once held up frames.
   static var _making = 0;
-  // Four since pens are drawn as triangles ([Stroke.inkVertices]): a tile
-  // is quick to make now, and two at a time left a zoomed page blurry for a
-  // second or two.
-  static const _atOnce = 4;
+  // Two: four at once (512 px of thick ink each) took the tablet's GPU 40 to
+  // 77 ms right after a pinch, a hitch as the fingers lifted.
+  static const _atOnce = 2;
 
   /// Tiles kept for a page, about a megabyte each.
   static const _kept = 40;

@@ -322,6 +322,8 @@ class _InnerCanvasState extends State<InnerCanvas>
       InkCache.erasing,
       // sharp again once a zoom stops, see [InkCache.images]
       InkCache.moving,
+      // one picture a page while two fingers zoom
+      InkCache.pinchZoom,
       // pieces the eraser cut, drawn properly once their outlines are ready
       outlinesReady,
     ]);

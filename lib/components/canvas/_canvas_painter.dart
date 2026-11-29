@@ -145,7 +145,7 @@ class CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (paintInk) _paintInk(canvas, size);
+    if (paintInk && !_paintPinchPicture(canvas, size)) _paintInk(canvas, size);
     if (!paintOverlays) return;
     for (final stroke in laserStrokes) _drawLaserStroke(canvas, stroke);
     // the stroke being drawn lives in [CurrentStrokePainter] so finished
@@ -155,6 +155,87 @@ class CanvasPainter extends CustomPainter {
     }
     _drawPageIndicator(canvas, size);
     _drawSearchHighlights(canvas, size);
+  }
+
+  /// Set while [_pinchPicture] draws: the whole page from its images, not
+  /// only the tiles on screen (zoomed out, the rest would show empty).
+  static var _wholePage = false;
+
+  /// While two fingers zoom: the page's ink as one picture, shown bigger or
+  /// smaller, instead of drawing it (its images and tiles) on every frame;
+  /// sharp again once the fingers lift. Measured with the zoom benchmark on
+  /// the tablet, one picture a page took about a fifth of the raster time.
+  /// Whether it was drawn.
+  bool _paintPinchPicture(Canvas canvas, Size size) {
+    final cache = inkCache;
+    if (cache == null || !InkCache.pinchZoom.value) return false;
+    var image = cache.pinchImage;
+    final signature = _inkSignature(size);
+    if (image != null && cache.pinchImageOf != signature) {
+      cache.dropPinchImage();
+      image = null;
+    }
+    if (image == null) {
+      image = _pinchPicture(size);
+      if (image == null) return false;
+      cache
+        ..pinchImage = image
+        ..pinchImageOf = signature;
+    }
+    canvas.drawImageRect(
+      image,
+      Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+      Offset.zero & size,
+      Paint()..filterQuality = .medium,
+    );
+    return true;
+  }
+
+  /// What the ink on this page is, cheaply: the strokes (each changes its
+  /// version when changed), pictures and typed text, and how it's drawn.
+  Object _inkSignature(Size size) => Object.hash(
+    Object.hashAll([
+      for (final stroke in strokes) Object.hash(stroke, stroke.version),
+    ]),
+    page.images.length,
+    page.quill.controller.document.length,
+    invert,
+    onlyLayer,
+    tier,
+    onFrontImages,
+    size,
+  );
+
+  /// The ink as it's shown now, as one picture of at most about 4 million
+  /// pixels; null for a page too big for one to be any use (a whiteboard)
+  /// or without images of its ink yet.
+  ui.Image? _pinchPicture(Size size) {
+    if (size.isEmpty || size.width * size.height > 50000000) return null;
+    if (!(inkCache?.hasImages(onlyLayer) ?? false)) return null;
+    final scale = min(
+      pixelScale ?? 1,
+      min(
+        sqrt(4000000 / (size.width * size.height)),
+        InkCache.maxSide / max(size.width, size.height),
+      ),
+    );
+    if (!scale.isFinite || scale <= 0) return null;
+    final width = (size.width * scale).ceil();
+    final height = (size.height * scale).ceil();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(scale);
+    _wholePage = true;
+    try {
+      _paintInk(canvas, size);
+    } finally {
+      _wholePage = false;
+    }
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(width, height);
+    } finally {
+      picture.dispose();
+    }
   }
 
   void _drawSearchHighlights(Canvas canvas, Size size) {
@@ -332,6 +413,7 @@ class CanvasPainter extends CustomPainter {
     if (cache != null && scale != null && scale.isFinite && scale > 0) {
       final tooBig = !cache.canHold(page.size, scale);
       if (visible != null &&
+          !_wholePage &&
           (tooBig ||
               cache.stretched(onlyLayer, scale) ||
               // scrolled into view zoomed in: tiles, over a small image of
@@ -380,7 +462,7 @@ class CanvasPainter extends CustomPainter {
           canvas.restore();
           return;
         }
-      } else {
+      } else if (!_wholePage) {
         cache.wholePages();
       }
       if (tooBig && (InkCache.moving.value || tiles != null)) {
