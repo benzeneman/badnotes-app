@@ -62,6 +62,16 @@ class CanvasBackgroundPainter extends CustomPainter {
     // own was thousands of calls a page, on every frame of a scroll.
     final batches = _batchesFor(backgroundPattern, size, lineHeight);
     for (final batch in batches) {
+      if (!batch.lines && backgroundPattern == CanvasBackgroundPattern.dots) {
+        _paintDots(
+          canvas,
+          size,
+          (batch.secondary ? secondaryColor : primaryColor).withValues(
+            alpha: preview ? 0.5 : 0.28,
+          ),
+        );
+        continue;
+      }
       // Dots in step with their spacing, a little darker than lines: 3.5
       // wide 24 apart on the default paper. They were 8 wide whatever the
       // spacing, big blobs on fine dot paper.
@@ -84,6 +94,55 @@ class CanvasBackgroundPainter extends CustomPainter {
       canvas.restore();
     }
   }
+
+  /// Dot paper's dots, as one rectangle filled with a small picture of one
+  /// dot repeated: drawn as points, the tablet's GPU drew all ~2400 of a
+  /// page again on every frame of a zoom, 100 ms a frame (a trace showed
+  /// 3 frames a second pinching on dot paper, 22 on plain paper).
+  void _paintDots(Canvas canvas, Size size, Color color) {
+    final spacing = lineHeight.toDouble();
+    if (spacing <= 0) return;
+    final diameter = max(2.0, lineHeight * 3.5 / 24);
+    final tile = _dotTile(spacing, diameter, color);
+    final top = spacing * 2;
+    // the tile's middle on each dot: (0, top), (spacing, top)...
+    final matrix = Matrix4.identity()
+      ..translateByDouble(-spacing / 2, top - spacing / 2, 0, 1)
+      ..scaleByDouble(1 / _dotTileScale, 1 / _dotTileScale, 1, 1);
+    canvas.drawRect(
+      Rect.fromLTRB(0, top - spacing / 2, size.width, size.height),
+      Paint()
+        ..shader = ui.ImageShader(
+          tile,
+          TileMode.repeated,
+          TileMode.repeated,
+          matrix.storage,
+          filterQuality: FilterQuality.medium,
+        ),
+    );
+  }
+
+  /// Pixels in a dot tile for each unit of the page: dots stay round and
+  /// sharp zoomed in this far, a little soft past it.
+  static const _dotTileScale = 6.0;
+
+  static final _dotTiles = <(double, double, int), ui.Image>{};
+
+  /// One dot of [diameter] in the middle of a square [spacing] wide.
+  static ui.Image _dotTile(double spacing, double diameter, Color color) =>
+      _dotTiles.putIfAbsent((spacing, diameter, color.toARGB32()), () {
+        final side = (spacing * _dotTileScale).round();
+        final recorder = ui.PictureRecorder();
+        Canvas(recorder).drawCircle(
+          Offset(side / 2, side / 2),
+          diameter * _dotTileScale / 2,
+          Paint()..color = color,
+        );
+        final picture = recorder.endRecording();
+        final image = picture.toImageSync(side, side);
+        picture.dispose();
+        return image;
+      });
 
   static final _batches =
       <(CanvasBackgroundPattern, Size, int), List<_Batch>>{};
