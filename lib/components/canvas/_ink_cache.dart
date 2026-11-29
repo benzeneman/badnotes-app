@@ -330,8 +330,16 @@ class InkCache {
           drawHighlighters,
           cutHoles: cutHighlighterHoles,
         ),
-        ink: entry.ink.update(key, ink, drawInk),
-        inkOver: entry.inkOver.update(key, inkOver, drawInk),
+        // the precise eraser's holes bake into the ink image a few at a
+        // time too, so erasing (and a pinch right after) isn't held up
+        // redrawing the holed strokes clipped on every frame
+        ink: entry.ink.update(key, ink, drawInk, cutHoles: cutHighlighterHoles),
+        inkOver: entry.inkOver.update(
+          key,
+          inkOver,
+          drawInk,
+          cutHoles: cutHighlighterHoles,
+        ),
         scale: scale,
       );
     } catch (e, stack) {
