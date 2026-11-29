@@ -816,9 +816,11 @@ class CanvasPainter extends CustomPainter {
           : bounds.expandToInclude(stroke.bounds);
     }
     final pad = highlighters.map((s) => s.options.size).reduce(max) + 2;
-    canvas.saveLayer(bounds.inflate(pad), Paint());
-    _highlighterLayer(canvas, highlighters);
-    canvas.restore();
+    LagRecorder.span('highlighter stroke layer', () {
+      canvas.saveLayer(bounds.inflate(pad), Paint());
+      _highlighterLayer(canvas, highlighters);
+      canvas.restore();
+    });
   }
 
   /// Draws [highlighters] onto [canvas], which is their layer: see-through
@@ -1088,13 +1090,14 @@ class CanvasPainter extends CustomPainter {
       // Only [area] is drawn (a tile, or where the eraser has been).
       final there = only.intersect(bounds);
       if (there.isEmpty) return;
-      // Many holes (erasing zoomed right in makes lots of tiny ones): clear
-      // the eraser's way out of the ink as stroked lines in a layer over this
-      // area — the GPU strokes a line cheaply however long it is. Clipping to
-      // a path of hundreds of ovals instead, it scan-converted the whole path
-      // every frame (~130 ms at max zoom). Few holes: clip to the kept region
-      // (built once, grown hole by hole), no layer.
-      if (stroke.holes.length > 48) {
+      // Lots of SMALL holes (erasing zoomed right in): clear the eraser's way
+      // out of the ink as stroked lines in a layer over this area — the GPU
+      // strokes a line cheaply however long it is. Clipping to a path of
+      // hundreds of tiny ovals instead, it scan-converted the whole path every
+      // frame (~130 ms at max zoom). Big holes (zoomed out) clip cheaply from
+      // the kept region (built once, grown hole by hole) with no layer, which
+      // keeps the eraser snappy there (a layer per stroke lagged it).
+      if (stroke.holes.length > 48 && stroke.holes.last.radius < 14) {
         canvas.save();
         canvas.clipRect(there);
         canvas.saveLayer(there, Paint());
