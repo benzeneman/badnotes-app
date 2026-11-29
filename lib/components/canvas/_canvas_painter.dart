@@ -1085,13 +1085,27 @@ class CanvasPainter extends CustomPainter {
     if (holes.isEmpty) return draw();
     final bounds = stroke.bounds.inflate(stroke.options.size + 2);
     if (area case final only?) {
-      // Only [area] is drawn (a tile, or where the eraser has been). The
-      // holes are cut out of the whole stroke once, grown hole by hole and
-      // kept ([keptRegion]), then clipped to [area]; rebuilt fresh over every
-      // hole on every frame instead, a page erased over took the GPU 50-130
-      // ms a stroke a frame, all through erasing and zooming.
+      // Only [area] is drawn (a tile, or where the eraser has been).
       final there = only.intersect(bounds);
       if (there.isEmpty) return;
+      // Many holes (erasing zoomed right in makes lots of tiny ones): clear
+      // the eraser's way out of the ink as stroked lines in a layer over this
+      // area — the GPU strokes a line cheaply however long it is. Clipping to
+      // a path of hundreds of ovals instead, it scan-converted the whole path
+      // every frame (~130 ms at max zoom). Few holes: clip to the kept region
+      // (built once, grown hole by hole), no layer.
+      if (stroke.holes.length > 48) {
+        canvas.save();
+        canvas.clipRect(there);
+        canvas.saveLayer(there, Paint());
+        draw();
+        for (final (path, radius) in _holePaths(stroke)) {
+          canvas.drawPath(path, _clearHole(radius));
+        }
+        canvas.restore();
+        canvas.restore();
+        return;
+      }
       final kept = stroke.keptRegion(bounds);
       canvas.save();
       canvas.clipRect(there);
