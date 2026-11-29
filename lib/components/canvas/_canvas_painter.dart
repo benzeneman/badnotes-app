@@ -545,30 +545,7 @@ class CanvasPainter extends CustomPainter {
         ) {
           final image = layer.image;
           if (image != null) {
-            // The eraser's fresh holes, not yet baked into the image, cleared
-            // out of it in a layer the size of the holes only, so erasing
-            // (and a pinch right after) shows them at once without redrawing
-            // the holed strokes. Cheap: once the holes bake in, [newHoles] is
-            // empty and this is a plain image draw.
-            final newHoles = layer.newHoles;
-            final holesArea = newHoles.isEmpty
-                ? null
-                : _newHolesArea(newHoles)?.intersect(Offset.zero & page.size);
-            if (holesArea != null && !holesArea.isEmpty) {
-              canvas.save();
-              canvas.clipRect(
-                holesArea,
-                clipOp: ui.ClipOp.difference,
-                doAntiAlias: false,
-              );
-              drawImage(image);
-              canvas.restore();
-              canvas.saveLayer(holesArea, Paint());
-              canvas.clipRect(holesArea, doAntiAlias: false);
-              drawImage(image);
-              _cutNewHoles(canvas, newHoles);
-              canvas.restore();
-            } else if (layer.outsideHole case final outside?) {
+            if (layer.outsideHole case final outside?) {
               canvas.save();
               canvas.clipPath(outside, doAntiAlias: false);
               drawImage(image);
@@ -578,15 +555,23 @@ class CanvasPainter extends CustomPainter {
             }
           }
           // The one picture of the whole page a pinch zooms (see
-          // [_pinchPicture]): the baked image (holes cleared out, above), plus
-          // just-written ink ([over]) on top when it's light, so a pinch right
-          // after writing or erasing shows it. The picture is rebuilt only
+          // [_pinchPicture]): the baked image, plus the strokes changed or
+          // added since it was baked ([inHole], [over]) drawn live when
+          // they're light, so writing or erasing a few words and then pinching
+          // shows them instead of dropping them. The picture is rebuilt only
           // when the ink changes ([_inkSignature]), so this costs one frame,
-          // not the hold. A holed stroke not yet in the image ([inHole]) is
-          // left to bake, not clipped into the 4 MP picture (a hitch on a
-          // heavy page).
+          // not the hold. A heavy page's giant holed stroke is left to bake,
+          // not clipped into the 4 MP picture (a hitch).
           if (_wholePage) {
-            if (_looseQuickForPinch(layer.over)) drawStrokes(layer.over, null);
+            if (_looseQuickForPinch([...layer.inHole, ...layer.over])) {
+              if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
+                canvas.save();
+                canvas.clipPath(hole, doAntiAlias: false);
+                drawStrokes(layer.inHole, hole.getBounds());
+                canvas.restore();
+              }
+              drawStrokes(layer.over, null);
+            }
             return;
           }
           if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
