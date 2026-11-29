@@ -90,9 +90,15 @@ class InkCache {
   /// once the fingers lift.
   ui.Image? pinchImage;
 
+  /// What [pinchImage] shows ([CanvasPainter]'s signature of the ink): kept
+  /// from one pinch to the next while that's the same, so a pinch doesn't
+  /// begin with a frame making it again.
+  Object? pinchImageOf;
+
   void dropPinchImage() {
     pinchImage?.dispose();
     pinchImage = null;
+    pinchImageOf = null;
   }
 
   /// Ticks when the zoom stops changing, for pages to paint the tiles for it.
@@ -526,10 +532,9 @@ class _Tiles {
   /// Tiles being made, across all pages: each is a little work for the GPU,
   /// and many at once held up frames.
   static var _making = 0;
-  // Four since pens are drawn as triangles ([Stroke.inkVertices]): a tile
-  // is quick to make now, and two at a time left a zoomed page blurry for a
-  // second or two.
-  static const _atOnce = 4;
+  // Two: four at once (512 px of thick ink each) took the tablet's GPU 40 to
+  // 77 ms right after a pinch, a hitch as the fingers lifted.
+  static const _atOnce = 2;
 
   /// Tiles kept for a page, about a megabyte each.
   static const _kept = 40;

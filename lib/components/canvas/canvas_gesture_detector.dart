@@ -503,8 +503,18 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     _settle();
     // pick up the new zoom level once, not every frame
     _builtScale = widget._transformationController.value.approxScale;
-    if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+    // Built again for it once the zoom has settled, not on the frame the
+    // fingers lift: every page, its text and pictures built then, as the
+    // settle began, made a hitch.
+    if (!_settling) {
+      if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+    } else {
+      _rebuildWhenSettled = true;
+    }
   }
+
+  /// The pages are to be built again once [_settle] ends.
+  var _rebuildWhenSettled = false;
 
   /// A pinch the app plays itself, to measure zoom on the device (lag
   /// builds only).
@@ -726,6 +736,10 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     run.whenCompleteOrCancel(() {
       _settleAnimation.removeListener(step);
       _settling = false;
+      if (_rebuildWhenSettled && mounted) {
+        _rebuildWhenSettled = false;
+        if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+      }
     });
     run.then((_) {
       if (mounted) onTransformChanged();

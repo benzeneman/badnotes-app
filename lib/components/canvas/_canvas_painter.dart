@@ -177,21 +177,30 @@ class CanvasPainter extends CustomPainter {
     if (BenchFlags.noInk) return;
     final cache = inkCache;
     if (cache != null) {
-      if (!InkCache.pinchZoom.value || BenchFlags.noPinchPicture) {
+      if (BenchFlags.noPinchPicture) {
         cache.dropPinchImage();
-      } else if ((cache.pinchImage ??= _pinchPicture(size)) case final image?) {
-        // Pinching: the page as one picture, made as the pinch began, shown
-        // bigger or smaller. Measured on the tablet, drawing the ink (or its
-        // three images, and tiles) again on every frame of a pinch kept the
-        // GPU busy 13-20 ms a frame; one picture a page is a fraction of it.
-        // Sharp again once the fingers lift.
-        canvas.drawImageRect(
-          image,
-          Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
-          Offset.zero & size,
-          Paint()..filterQuality = .medium,
-        );
-        return;
+      } else if (InkCache.pinchZoom.value) {
+        // Pinching: the page as one picture, made as the pinch began (or
+        // kept from the last one while the ink is the same), shown bigger or
+        // smaller. Measured with the zoom benchmark on the tablet: drawing
+        // the ink on every frame of a pinch took 60-78 ms of raster a frame
+        // on a page of thick ink, one picture 14 ms. Sharp once fingers lift.
+        final image =
+            _reusedPinchPicture(cache) ?? _newPinchPicture(cache, size);
+        if (image != null) {
+          canvas.drawImageRect(
+            image,
+            Rect.fromLTWH(
+              0,
+              0,
+              image.width.toDouble(),
+              image.height.toDouble(),
+            ),
+            Offset.zero & size,
+            Paint()..filterQuality = BenchFlags.lowFilter ? .low : .medium,
+          );
+          return;
+        }
       }
     }
     final visible = page.visibleArea.value;
@@ -222,6 +231,42 @@ class CanvasPainter extends CustomPainter {
     }
   }
 
+  /// What the ink on this page is, cheaply: the strokes (each changes its
+  /// version when changed), pictures and typed text, and how it's drawn.
+  Object _inkSignature(Size size) => Object.hash(
+    Object.hashAll([
+      for (final stroke in strokes) Object.hash(stroke, stroke.version),
+    ]),
+    page.images.length,
+    page.quill.controller.document.length,
+    invert,
+    onlyLayer,
+    tier,
+    onFrontImages,
+    size,
+    BenchFlags.pinchMegapixels,
+  );
+
+  /// [InkCache.pinchImage], if it still shows the ink as it is.
+  ui.Image? _reusedPinchPicture(InkCache cache) {
+    final image = cache.pinchImage;
+    if (image == null) return null;
+    if (cache.pinchImageOf != _inkSignature(page.size)) {
+      cache.dropPinchImage();
+      return null;
+    }
+    return image;
+  }
+
+  ui.Image? _newPinchPicture(InkCache cache, Size size) {
+    final image = _pinchPicture(size);
+    if (image != null) {
+      cache.pinchImage = image;
+      cache.pinchImageOf = _inkSignature(size);
+    }
+    return image;
+  }
+
   /// The ink as it's shown now, as one picture of at most about 4 million
   /// pixels, for [InkCache.pinchImage]; null for a page too big for one to be
   /// any use (a whiteboard) or with nothing to show yet.
@@ -233,7 +278,7 @@ class CanvasPainter extends CustomPainter {
     final scale = min(
       shown,
       min(
-        sqrt(4000000 / (size.width * size.height)),
+        sqrt(BenchFlags.pinchMegapixels * 1e6 / (size.width * size.height)),
         InkCache.maxSide / max(size.width, size.height),
       ),
     );

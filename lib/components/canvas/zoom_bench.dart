@@ -68,6 +68,9 @@ class ZoomBench {
     BenchFlags.noPinchPicture = options['noPinchPicture'] == true;
     BenchFlags.noPaperPicture = options['noPaperPicture'] == true;
     BenchFlags.noChrome = options['noChrome'] == true;
+    BenchFlags.lowFilter = options['lowFilter'] == true;
+    BenchFlags.pinchMegapixels =
+        (options['pinchMP'] as num?)?.toDouble() ?? 4.0;
     BenchFlags.changed.value++;
     try {
       // the pages painted with the switches first
@@ -79,6 +82,8 @@ class ZoomBench {
       BenchFlags.noPinchPicture = false;
       BenchFlags.noPaperPicture = false;
       BenchFlags.noChrome = false;
+      BenchFlags.lowFilter = false;
+      BenchFlags.pinchMegapixels = 4.0;
       BenchFlags.changed.value++;
       _running = false;
     }
@@ -111,29 +116,42 @@ class ZoomBench {
     );
     final cycles = (options['cycles'] as num?)?.toInt() ?? 2;
 
-    begin();
-    final done = Completer<void>();
-    Duration? t0;
-    void frame(Duration now) {
-      t0 ??= now;
-      final elapsed = (now - t0!).inMicroseconds / cycle.inMicroseconds;
-      if (elapsed >= cycles) {
-        done.complete();
-        return;
+    // separate: each cycle its own pinch, lifted and put down again, as a
+    // hand does (the first frame of a pinch and its end are measured too)
+    final separate = options['separate'] == true;
+    Future<void> pinch(int count) {
+      begin();
+      final done = Completer<void>();
+      Duration? t0;
+      void frame(Duration now) {
+        t0 ??= now;
+        final elapsed = (now - t0!).inMicroseconds / cycle.inMicroseconds;
+        if (elapsed >= count) {
+          done.complete();
+          return;
+        }
+        final scale = scale0 * _zoomAt(elapsed % 1);
+        controller.value =
+            Matrix4.translation(
+              (from.getTranslation() - pivot) * (scale / scale0) + pivot,
+            )..scaleByDouble(scale, scale, scale, 1);
+        SchedulerBinding.instance.scheduleFrameCallback(frame);
       }
-      final scale = scale0 * _zoomAt(elapsed % 1);
-      controller.value =
-          Matrix4.translation(
-            (from.getTranslation() - pivot) * (scale / scale0) + pivot,
-          )..scaleByDouble(scale, scale, scale, 1);
+
       SchedulerBinding.instance.scheduleFrameCallback(frame);
+      SchedulerBinding.instance.scheduleFrame();
+      return done.future.then((_) => end());
     }
 
-    SchedulerBinding.instance.scheduleFrameCallback(frame);
-    SchedulerBinding.instance.scheduleFrame();
-    await done.future;
+    if (separate) {
+      for (int i = 0; i < cycles; i++) {
+        await pinch(1);
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    } else {
+      await pinch(cycles);
+    }
     pinching = false;
-    end();
     // the page made sharp again after the fingers lift
     await Future<void>.delayed(const Duration(seconds: 3));
     SchedulerBinding.instance.removeTimingsCallback(record);

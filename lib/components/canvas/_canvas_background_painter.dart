@@ -60,7 +60,10 @@ class CanvasBackgroundPainter extends CustomPainter {
           picture,
           Rect.fromLTWH(0, 0, picture.width.toDouble(), picture.height.toDouble()),
           Offset.zero & size,
-          Paint()..filterQuality = FilterQuality.medium,
+          Paint()
+            ..filterQuality = BenchFlags.lowFilter
+                ? FilterQuality.low
+                : FilterQuality.medium,
         );
         return;
       }
@@ -75,6 +78,7 @@ class CanvasBackgroundPainter extends CustomPainter {
   ui.Image? _paperPicture(Size size) {
     if (size.isEmpty || size.width * size.height > 50000000) return null;
     final key = (
+      BenchFlags.pinchMegapixels,
       size,
       backgroundPattern,
       lineHeight,
@@ -86,7 +90,7 @@ class CanvasBackgroundPainter extends CustomPainter {
     );
     if (_paperPictures[key] case final picture?) return picture;
     final scale = min(
-      sqrt(4000000 / (size.width * size.height)),
+      sqrt(BenchFlags.pinchMegapixels * 1e6 / (size.width * size.height)),
       4096 / max(size.width, size.height),
     );
     final width = (size.width * scale).ceil(), height = (size.height * scale).ceil();

@@ -16,6 +16,12 @@ abstract final class BenchFlags {
   /// Pinches draw the ruling as it is instead of one picture of it.
   static var noPaperPicture = false;
 
+  /// The pinch pictures' size, in millions of pixels.
+  static var pinchMegapixels = 4.0;
+
+  /// The pinch pictures drawn with the cheapest filtering.
+  static var lowFilter = false;
+
   /// No floating tool bar, undo pill or lag buttons.
   static var noChrome = false;
 
