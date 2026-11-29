@@ -27,7 +27,8 @@ import 'package:vector_math/vector_math_64.dart';
 /// `writeMs` (2000), crossing itself as a hand scribbles, then `afterMs`
 /// (1500) with the pen lifted, measured as "writing" and "after pen lift";
 /// `pinch: false` stops there. Use a note kept for testing: the scribble
-/// stays on it.
+/// stays on it. `startZoom` (e.g. 0.3, zoomed out all the way): the zoom
+/// the page is put at first.
 class ZoomBench {
   ZoomBench({
     required this.controller,
@@ -185,6 +186,19 @@ class ZoomBench {
         phases.putIfAbsent(phase, () => []).addAll(timings);
     SchedulerBinding.instance.addTimingsCallback(record);
 
+    // startZoom: the page zoomed to this first, around the middle
+    if ((options['startZoom'] as num?)?.toDouble() case final zoom?) {
+      final now = controller.value;
+      final s0 = now.getMaxScaleOnAxis();
+      final size = viewport();
+      final mid = Vector3(size.width / 2, size.height / 2, 0);
+      controller.value =
+          Matrix4.translation((now.getTranslation() - mid) * (zoom / s0) + mid)
+            ..scaleByDouble(zoom, zoom, zoom, 1);
+      await Future<void>.delayed(const Duration(seconds: 2));
+      phases.clear();
+    }
+
     final write = (options['write'] as num?)?.toInt() ?? 0;
     if (write > 0) {
       phase = 'writing';
@@ -226,7 +240,8 @@ class ZoomBench {
           done.complete();
           return;
         }
-        final scale = scale0 * _zoomAt(elapsed % 1);
+        // no further out than a hand can zoom
+        final scale = max(scale0 * _zoomAt(elapsed % 1), 0.3);
         controller.value =
             Matrix4.translation(
               (from.getTranslation() - pivot) * (scale / scale0) + pivot,
