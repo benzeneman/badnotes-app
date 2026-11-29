@@ -3011,7 +3011,18 @@ class Stroke {
         Stroke(
             color: color,
             pressureEnabled: pressureEnabled,
-            options: options.copyWith(isComplete: true),
+            // Where the eraser cut: a round end, not the pen's taper. Each
+            // piece tapered to a point at its cuts, so a gap the eraser left
+            // in a scribble was ringed with spikes.
+            options: options.copyWith(
+              isComplete: true,
+              start: identical(piece.first, dense.first)
+                  ? null
+                  : StrokeEndOptions.start(cap: true, taperEnabled: false),
+              end: identical(piece.last, dense.last)
+                  ? null
+                  : StrokeEndOptions.end(cap: true, taperEnabled: false),
+            ),
             pageIndex: pageIndex,
             page: page,
             toolId: toolId,
