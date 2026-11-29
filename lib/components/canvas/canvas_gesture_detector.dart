@@ -566,16 +566,14 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// Moves the pages back into view after a pinch, see [_settle].
   late final _settleAnimation = AnimationController(
     vsync: this,
-    // as GoodNotes: a slow ease back, not a 150 ms tug that felt like a shove
-    duration: const Duration(milliseconds: 380),
+    duration: const Duration(milliseconds: 150),
   );
   var _settling = false;
 
   /// Corrects the transform if it's out of bounds: a page narrower than the
   /// screen is kept in the middle, a wider one can't be scrolled past its
-  /// edges. While two fingers zoom it stretches
-  /// past them like rubber, harder the further, and eases back when they
-  /// lift ([_settle]), as in GoodNotes.
+  /// edges. Not while two fingers zoom: the page follows them then, and is
+  /// moved into view smoothly when they lift ([_settle]).
   void onTransformChanged() {
     InkCache.markMoving();
     final zoom = widget._transformationController.value.approxScale;
@@ -592,34 +590,21 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     // mid-pinch: the zoom jumped back to 100%, then to the fingers' zoom on
     // their next move, 100% -> 200% -> 100% -> 250%. The fingers have it.
     _snapZoomTimer?.cancel();
-    if (_settling) return;
+    if (InteractiveCanvasViewer.pinching || _settling) return;
     final scale = widget._transformationController.value.approxScale;
 
     // a zoom that ends up just off 100% goes to exactly 100% a moment later;
     // within 0.001 of it is rounding, not a real difference
     final diffFrom1 = (scale - 1).abs();
-    if (!InteractiveCanvasViewer.pinching &&
-        zoomLockedValue == null &&
-        diffFrom1 < 0.03 &&
-        diffFrom1 > 0.001) {
+    if (zoomLockedValue == null && diffFrom1 < 0.03 && diffFrom1 > 0.001) {
       _snapZoomTimer = Timer(const Duration(milliseconds: 200), () {
         if (!InteractiveCanvasViewer.fingersDown) resetZoom();
       });
     }
 
-    var (adjustmentX, adjustmentY) = _intoView(
+    final (adjustmentX, adjustmentY) = _intoView(
       widget._transformationController.value,
     );
-    if (InteractiveCanvasViewer.pinching) {
-      // past the edge by e, it shows as c·e/(c+e): the rubber band
-      double rubber(double needed, double viewport) {
-        final e = needed.abs(), c = viewport * 0.35;
-        return needed.sign * (e - c * e / (c + e));
-      }
-
-      adjustmentX = rubber(adjustmentX, containerBounds.maxWidth);
-      adjustmentY = rubber(adjustmentY, containerBounds.maxHeight);
-    }
     if (adjustmentX.abs() > 0.1 || adjustmentY.abs() > 0.1) {
       widget._transformationController.value.leftTranslateByDouble(
         adjustmentX,
@@ -674,45 +659,37 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     return (x, y);
   }
 
-  /// After a pinch: eases back over [_settleAnimation] from wherever the
-  /// fingers stretched it, as GoodNotes does: the zoom back inside its limits
-  /// (or to 100% when near it) about where the fingers last were, and the
-  /// pages into view.
+  /// After a pinch: snaps to 100% if near it, and moves the pages into view
+  /// over a moment instead of all at once.
   void _settle() {
     if (widget.board || !mounted) return;
     final controller = widget._transformationController;
-    final from = controller.value.clone();
-    final scale = from.approxScale;
-    final low = zoomLockedValue ?? CanvasGestureDetector.kMinScale;
-    final high = zoomLockedValue ?? CanvasGestureDetector.kMaxScale;
-    var target = scale.clamp(low, high);
-    if (zoomLockedValue == null && (target - 1).abs() < 0.03) target = 1;
-    var to = from;
-    if ((target - scale).abs() > 1e-6) {
-      final pivot = InteractiveCanvasViewer.lastZoomFocalPoint ??
-          Offset(containerBounds.maxWidth / 2, containerBounds.maxHeight / 2);
-      final p = Vector3(pivot.dx, pivot.dy, 0);
-      to = Matrix4.translation((from.getTranslation() - p) * (target / scale) + p)
-        ..scaleByDouble(target, target, target, 1);
+    final scale = controller.value.approxScale;
+    final diffFrom1 = (scale - 1).abs();
+    if (zoomLockedValue == null && diffFrom1 < 0.03 && diffFrom1 > 0.001) {
+      _settling = true;
+      resetZoom();
+      _settling = false;
     }
-    final (dx, dy) = _intoView(to);
-    to = to.clone()..leftTranslateByDouble(dx, dy, 0, 1);
-    final t0 = from.getTranslation(), t1 = to.getTranslation();
-    if ((target - scale).abs() < 1e-6 && (t1 - t0).length <= 0.5) return;
+    final (dx, dy) = _intoView(controller.value);
+    if (dx.abs() <= 0.5 && dy.abs() <= 0.5) return;
     _settling = true;
     _settleAnimation
       ..stop()
       ..value = 0;
+    // moved a step at a time, so a finger scrolling meanwhile moves them too
+    var done = 0.0;
     void step() {
-      if (InteractiveCanvasViewer.fingersDown) {
-        // touched again: the fingers have it
+      if (InteractiveCanvasViewer.pinching) {
+        // zooming again: the fingers have it
         _settleAnimation.stop();
         return;
       }
-      final e = Curves.easeOutCubic.transform(_settleAnimation.value);
-      final s = scale * pow(target / scale, e);
-      final t = t0 + (t1 - t0) * e;
-      controller.value = Matrix4.translation(t)..scaleByDouble(s, s, s, 1);
+      final t = Curves.easeOutCubic.transform(_settleAnimation.value);
+      final part = t - done;
+      done = t;
+      controller.value = controller.value.clone()
+        ..leftTranslateByDouble(dx * part, dy * part, 0, 1);
     }
 
     _settleAnimation.addListener(step);

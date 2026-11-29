@@ -5738,39 +5738,13 @@ class EditorState extends State<Editor> {
           builder: (context, _, _) => _toolbar(
             context,
             ToolbarPart.header,
-            // the tools grow out of the pen that glided up to the
-            // header's middle, as if it opened there; and leave softly
             title: KeyedSubtree(
               key: _headerTitleKey,
-              child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              reverseDuration: BnMotion.fast,
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeIn,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: ScaleTransition(
-                  scale: Tween(
-                    begin: child.key == const ValueKey('header tools')
-                        ? 0.3
-                        : 0.92,
-                    end: 1.0,
-                  ).animate(animation),
-                  child: child,
-                ),
-              ),
               child: docked
-                ? KeyedSubtree(
-                    key: const ValueKey('docked tools'),
-                    child: _dockedToolRow(context, bottom: false),
-                  )
+                ? _dockedToolRow(context, bottom: false)
                 : _toolsInHeader(context)
-                ? KeyedSubtree(
-                    key: const ValueKey('header tools'),
-                    child: _headerTools(context),
-                  )
+                ? _headerTools(context)
                 : ListenableBuilder(
-                    key: const ValueKey('page number'),
                     listenable: _transformationController,
                     builder: (context, _) => Text(
                       _isBoard
@@ -5780,7 +5754,6 @@ class EditorState extends State<Editor> {
                       style: BnType.caption.copyWith(color: colors.muted),
                     ),
                   ),
-              ),
             ),
             centerTitle: true,
             undoPill: docked ? _undoRedo(context, floating: false) : null,

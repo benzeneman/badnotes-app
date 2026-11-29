@@ -67,22 +67,19 @@ class CanvasBackgroundPainter extends CustomPainter {
           canvas,
           size,
           (batch.secondary ? secondaryColor : primaryColor).withValues(
-            alpha: preview ? 0.5 : 0.28,
+            alpha: preview ? 0.5 : 0.2,
           ),
         );
         continue;
       }
-      // Dots in step with their spacing, a little darker than lines: 3.5
-      // wide 24 apart on the default paper. They were 8 wide whatever the
-      // spacing, big blobs on fine dot paper.
       paint
         ..color = (batch.secondary ? secondaryColor : primaryColor).withValues(
-          alpha: preview ? 0.5 : (batch.lines ? 0.2 : 0.28),
+          alpha: preview ? 0.5 : 0.2,
         )
         ..strokeCap = batch.lines ? StrokeCap.butt : StrokeCap.round
         ..strokeWidth = batch.lines
             ? lineThickness.toDouble()
-            : max(2.0, lineHeight * 3.5 / 24);
+            : lineThickness * 8 / 3;
       canvas.drawRawPoints(
         batch.lines ? ui.PointMode.lines : ui.PointMode.points,
         batch.points,
@@ -102,7 +99,7 @@ class CanvasBackgroundPainter extends CustomPainter {
   void _paintDots(Canvas canvas, Size size, Color color) {
     final spacing = lineHeight.toDouble();
     if (spacing <= 0) return;
-    final diameter = max(2.0, lineHeight * 3.5 / 24);
+    final diameter = lineThickness * 8 / 3;
     final tile = _dotTile(spacing, diameter, color);
     final top = spacing * 2;
     // the tile's middle on each dot: (0, top), (spacing, top)...
