@@ -4,13 +4,14 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/data/extensions/color_extensions.dart';
 import 'package:sbn/canvas_background_pattern.dart';
 
 /// Paints a page's paper: its colour, then its ruling (lines, grid, dots,
 /// staves...) on top in the theme's colours.
 class CanvasBackgroundPainter extends CustomPainter {
-  const new({
+  new({
     required this.invert,
     required this.backgroundColor,
     this.backgroundPattern = .none,
@@ -19,7 +20,7 @@ class CanvasBackgroundPainter extends CustomPainter {
     this.primaryColor = Colors.blue,
     this.secondaryColor = Colors.red,
     this.preview = false,
-  });
+  }) : super(repaint: BenchFlags.changed);
 
   /// Whether the paper colour is turned dark, as for a dark page.
   final bool invert;
@@ -50,6 +51,7 @@ class CanvasBackgroundPainter extends CustomPainter {
 
     paint.color = backgroundColor.withInversion(invert);
     canvas.drawRect(canvasRect, paint);
+    if (BenchFlags.noBackground) return;
 
     paint.strokeWidth = lineThickness.toDouble();
 

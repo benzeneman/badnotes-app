@@ -8,6 +8,7 @@ import 'package:path_drawing/path_drawing.dart';
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/components/canvas/_circle_stroke.dart';
 import 'package:badnotes/components/canvas/_ink_cache.dart';
+import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/components/canvas/_rectangle_stroke.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/canvas/shape_style.dart';
@@ -173,9 +174,10 @@ class CanvasPainter extends CustomPainter {
   /// sharp at whatever zoom they're shown. The rest of the page, which only
   /// comes into view zoomed out, is still drawn from the images, shrunk.
   void _paintInkWhileZooming(Canvas canvas, Size size) {
+    if (BenchFlags.noInk) return;
     final cache = inkCache;
     if (cache != null) {
-      if (!InkCache.pinchZoom.value) {
+      if (!InkCache.pinchZoom.value || !BenchFlags.pinchPicture) {
         cache.dropPinchImage();
       } else if ((cache.pinchImage ??= _pinchPicture(size)) case final image?) {
         // Pinching: the page as one picture, made as the pinch began, shown

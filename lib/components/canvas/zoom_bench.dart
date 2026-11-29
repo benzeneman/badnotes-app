@@ -6,6 +6,7 @@ import 'dart:ui';
 
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
+import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:vector_math/vector_math_64.dart';
 
@@ -13,10 +14,12 @@ import 'package:vector_math/vector_math_64.dart';
 /// a hand on it (lag builds only). Two fingers can't be sent over adb: the
 /// touchscreen refuses writes from the shell.
 ///
-/// `adb shell touch /sdcard/Android/data/<app>/files/zoom-bench` starts one
-/// on the note that's open: the page zooms in to 3x, out to 0.6x and back,
-/// twice, as two fingers in the middle of the screen would, then lifts. The
-/// frame times go to `zoom-bench.json` in the same folder.
+/// A file `/sdcard/Android/data/<app>/files/zoom-bench` starts one on the
+/// note that's open: the page zooms in to 3x, out to 0.6x and back, as two
+/// fingers would, then lifts. The frame times go to `zoom-bench.json` in the
+/// same folder. The file may hold options as JSON: `pivot` ("middle" or
+/// "corner"), `cycleMs` (one in-out cycle, 3000), `cycles` (2), and the
+/// [BenchFlags] `noInk`, `noBackground`, `pinchPicture`.
 class ZoomBench {
   ZoomBench({
     required this.controller,
@@ -52,11 +55,26 @@ class ZoomBench {
     if (dir == null) return;
     final trigger = File('${dir.path}/zoom-bench');
     if (!trigger.existsSync()) return;
+    var options = <String, dynamic>{};
+    try {
+      final text = trigger.readAsStringSync().trim();
+      if (text.isNotEmpty) options = jsonDecode(text) as Map<String, dynamic>;
+    } catch (_) {}
     trigger.deleteSync();
     _running = true;
+    BenchFlags.noInk = options['noInk'] == true;
+    BenchFlags.noBackground = options['noBackground'] == true;
+    BenchFlags.pinchPicture = options['pinchPicture'] == true;
+    BenchFlags.changed.value++;
     try {
-      await _run(dir);
+      // the pages painted with the switches first
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      await _run(dir, options);
     } finally {
+      BenchFlags.noInk = false;
+      BenchFlags.noBackground = false;
+      BenchFlags.pinchPicture = false;
+      BenchFlags.changed.value++;
       _running = false;
     }
   }
@@ -69,7 +87,7 @@ class ZoomBench {
     return 0.6 + 0.4 * ease((t - 0.8) / 0.2);
   }
 
-  Future<void> _run(Directory dir) async {
+  Future<void> _run(Directory dir, Map<String, dynamic> options) async {
     final during = <FrameTiming>[], after = <FrameTiming>[];
     var pinching = true;
     void record(List<FrameTiming> timings) =>
@@ -79,9 +97,14 @@ class ZoomBench {
     final from = controller.value.clone();
     final scale0 = from.getMaxScaleOnAxis();
     final size = viewport();
-    final pivot = Vector3(size.width / 2, size.height / 2, 0);
-    const cycle = Duration(milliseconds: 3000);
-    const cycles = 2;
+    final corner = options['pivot'] == 'corner';
+    final pivot = corner
+        ? Vector3(size.width * 0.15, size.height * 0.2, 0)
+        : Vector3(size.width / 2, size.height / 2, 0);
+    final cycle = Duration(
+      milliseconds: (options['cycleMs'] as num?)?.toInt() ?? 3000,
+    );
+    final cycles = (options['cycles'] as num?)?.toInt() ?? 2;
 
     begin();
     final done = Completer<void>();
@@ -137,6 +160,7 @@ class ZoomBench {
 
     File('${dir.path}/zoom-bench.json').writeAsStringSync(
       jsonEncode({
+        'options': options,
         'pinch seconds': cycles * cycle.inMilliseconds / 1000,
         'pinching': stats(during),
         'after lifting': stats(after),

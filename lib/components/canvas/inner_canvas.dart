@@ -6,6 +6,7 @@ import 'package:flutter_quill/flutter_quill.dart';
 import 'package:badnotes/components/canvas/_canvas_background_painter.dart';
 import 'package:badnotes/components/canvas/_canvas_painter.dart';
 import 'package:badnotes/components/canvas/_ink_cache.dart';
+import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/canvas/canvas_image.dart';
 import 'package:badnotes/components/canvas/image/editor_image.dart';
@@ -334,6 +335,8 @@ class _InnerCanvasState extends State<InnerCanvas>
       InkCache.moving,
       // drawn as it is while two fingers zoom
       InkCache.pinchZoom,
+      // a zoom benchmark's switches changed
+      BenchFlags.changed,
       // pieces the eraser cut, drawn properly once their outlines are ready
       outlinesReady,
     ]);
