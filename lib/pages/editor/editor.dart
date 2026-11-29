@@ -3379,6 +3379,9 @@ class EditorState extends State<Editor> {
         _recordedThisGesture = true;
         _lastInkTime = DateTime.now();
       } else if (tool is Eraser) {
+        // the strokes the precise eraser covered whole, kept in place during
+        // the drag so the count stayed steady, go now
+        tool.dropFullyErased(page.strokes);
         final change = tool.onDragEnd();
         // erasing with the pen's button, or with the one-shot eraser
         // setting on: the tool from before comes back on lift

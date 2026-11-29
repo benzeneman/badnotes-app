@@ -121,14 +121,17 @@ class Eraser extends Tool {
             ? stroke
             : (stroke.copy()..drawOrder = stroke.drawOrder);
         _cutHoles(target, from, to, radius);
-        final pieces = target.erasedAway ? <Stroke>[] : [target];
-        if (identical(target, stroke) && pieces.isNotEmpty) {
+        // Kept in the list even once the holes cover it whole: removing it
+        // mid-drag changed the stroke count, which rebuilt the whole page
+        // image on that frame (300 ms on a scribbled page). Fully erased
+        // strokes go together when the eraser lifts ([dropFullyErased]).
+        if (identical(target, stroke)) {
           erased = true;
           continue;
         }
-        strokes.replaceRange(i, i + 1, pieces);
+        strokes[i] = target;
         if (!_added.remove(stroke)) _removed.add(stroke);
-        _added.addAll(pieces);
+        _added.add(target);
         erased = true;
         continue;
       }
@@ -156,6 +159,17 @@ class Eraser extends Tool {
   }
 
   /// The undo step for this drag, or null if nothing was erased.
+  /// Removes the strokes the holes now cover whole from [strokes], once the
+  /// eraser lifts; kept in place during the drag so the count doesn't
+  /// change (see [erase]).
+  void dropFullyErased(List<Stroke> strokes) {
+    strokes.removeWhere((stroke) {
+      if (!_added.contains(stroke) || !stroke.erasedAway) return false;
+      _added.remove(stroke);
+      return true;
+    });
+  }
+
   Historic? onDragEnd() {
     final removed = _removed;
     final added = List.of(_added);
