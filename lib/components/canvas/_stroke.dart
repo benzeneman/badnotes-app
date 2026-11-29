@@ -3359,36 +3359,52 @@ class Stroke {
     if (pieces.length == 1 && pieces.single.length >= points.length) {
       return [this];
     }
+    final cutEnd = StrokeEndOptions.end(cap: true, taperEnabled: false);
+    final cutStart = StrokeEndOptions.start(cap: true, taperEnabled: false);
     return [
       for (final (piece, style) in _pieceStyles(
         pieces,
         points.first,
         points.last,
       ))
-        Stroke(
-            color: color,
-            pressureEnabled: pressureEnabled,
-            options: options.copyWith(isComplete: true),
-            pageIndex: pageIndex,
-            page: page,
-            toolId: toolId,
-          )
-          ..layer = layer
-          ..tapePattern = tapePattern
-          ..tapeCustom = tapeCustom
-          ..inkLine = inkLine
-          ..shapeStyle = style
-          ..holes = narrow
-          ..clips = clips
-          ..speedInk = speedInk
-          ..nib2 = nib2
-          ..steadyLine = steadyLine
-          ..steady2 = steady2
-          ..onFrontImage = onFrontImage
-          ..afterImage = afterImage
-          ..flatEnds = flatEnds || toolId == .highlighter
-          ..drawOrder = drawOrder
-          ..points.addAll(piece),
+        () {
+          // Where a piece begins or ends at a cut (not the stroke's own ends,
+          // kept by identity), give it a round cap, not the pen's taper, so
+          // the gap stays as round as the eraser's hole did while erasing —
+          // tapered cut ends poked out of the gap as spikes.
+          final opensStart = !identical(piece.first, points.first);
+          final opensEnd = !identical(piece.last, points.last);
+          return Stroke(
+              color: color,
+              pressureEnabled: pressureEnabled,
+              options: options.copyWith(
+                isComplete: true,
+                start: opensStart ? cutStart : null,
+                end: opensEnd ? cutEnd : null,
+              ),
+              pageIndex: pageIndex,
+              page: page,
+              toolId: toolId,
+            )
+            ..layer = layer
+            ..tapePattern = tapePattern
+            ..tapeCustom = tapeCustom
+            ..inkLine = inkLine
+            ..shapeStyle = style
+            ..holes = narrow
+            ..clips = clips
+            ..speedInk = speedInk
+            ..nib2 = nib2
+            ..steadyLine = steadyLine
+            ..steady2 = steady2
+            ..onFrontImage = onFrontImage
+            ..afterImage = afterImage
+            ..flatEnds = flatEnds || toolId == .highlighter
+            ..drawOrder = drawOrder
+            .._openStart = opensStart
+            .._openEnd = opensEnd
+            ..points.addAll(piece);
+        }(),
     ];
   }
 

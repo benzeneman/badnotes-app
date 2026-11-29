@@ -544,15 +544,32 @@ class CanvasPainter extends CustomPainter {
           void Function(List<Stroke> strokes, Rect? area) drawStrokes,
         ) {
           final image = layer.image;
-          // The one picture of the whole page a pinch zooms (see
-          // [_pinchPicture]) is drawn the same way: the baked image, plus the
-          // strokes changed or added since it was baked ([inHole], [over])
-          // drawn live, so just-written ink and just-erased holes show while
-          // zooming instead of popping in a frame later. The picture is
-          // rebuilt only when the ink changes ([_inkSignature]), not on every
-          // pinch frame, so the live strokes cost one frame, not the hold.
           if (image != null) {
-            if (layer.outsideHole case final outside?) {
+            final newHoles = layer.newHoles;
+            // The precise eraser's fresh holes are cleared out of the image
+            // itself, in a layer the size of the holes only, instead of
+            // redrawing the holed strokes (a scribbled page's giant stroke
+            // took the GPU ~100 ms a frame clipped). Cheap and exact, the
+            // same way the highlighters' holes show; the holes bake into the
+            // image a moment later.
+            final holesArea = newHoles.isEmpty
+                ? null
+                : _newHolesArea(newHoles)?.intersect(Offset.zero & page.size);
+            if (holesArea != null && !holesArea.isEmpty) {
+              canvas.save();
+              canvas.clipRect(
+                holesArea,
+                clipOp: ui.ClipOp.difference,
+                doAntiAlias: false,
+              );
+              drawImage(image);
+              canvas.restore();
+              canvas.saveLayer(holesArea, Paint());
+              canvas.clipRect(holesArea, doAntiAlias: false);
+              drawImage(image);
+              _cutNewHoles(canvas, newHoles);
+              canvas.restore();
+            } else if (layer.outsideHole case final outside?) {
               canvas.save();
               canvas.clipPath(outside, doAntiAlias: false);
               drawImage(image);
@@ -560,6 +577,18 @@ class CanvasPainter extends CustomPainter {
             } else {
               drawImage(image);
             }
+          }
+          // The one picture of the whole page a pinch zooms (see
+          // [_pinchPicture]): the baked image with the holes cleared out
+          // (above), plus just-written ink ([over]) on top when it's light,
+          // so a pinch right after writing or erasing shows it. The picture
+          // is rebuilt only when the ink changes ([_inkSignature]), so this
+          // costs one frame, not the hold. A holed stroke not yet in the
+          // image ([inHole]) is left to bake, not clipped into the 4 MP
+          // picture (a 100 ms hitch on a heavy page).
+          if (_wholePage) {
+            if (_looseQuickForPinch(layer.over)) drawStrokes(layer.over, null);
+            return;
           }
           if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
             canvas.save();
@@ -921,6 +950,20 @@ class CanvasPainter extends CustomPainter {
   /// edges, and a scribbled page zoomed in took it 220-290 ms a frame, all
   /// through zooming out again. Its images and tiles, stretched till the
   /// sharp tiles are made, instead.
+  /// Whether these just-changed strokes are light enough to draw live into
+  /// the pinch picture (see [drawLayer]). A giant scribble is not: clipping
+  /// it into the 4 MP picture hitches, and its holes bake into the image
+  /// within a frame or two regardless.
+  static bool _looseQuickForPinch(List<Stroke> loose) {
+    var points = 0;
+    for (final stroke in loose) {
+      if (stroke.length > 6000) return false;
+      points += stroke.length;
+      if (points > 15000) return false;
+    }
+    return true;
+  }
+
   bool _quickToDraw(Rect area) {
     var heavy = 0, points = 0;
     var covered = 0.0;
