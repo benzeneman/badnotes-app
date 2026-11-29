@@ -74,6 +74,17 @@ class Pen extends Tool {
 
   final String name;
   final double sizeMin, sizeMax, sizeStep;
+
+  /// [size] as GoodNotes would call the same width, e.g. "0.5 mm": the
+  /// owner matched them side by side, a pen's 3 to GoodNotes' 0.5 mm and a
+  /// highlighter's 3 to its 1 mm. Only what's shown; sizes are kept as they
+  /// were.
+  String sizeLabel(double size) {
+    final mm = size / (toolId == .highlighter ? 3 : 6);
+    final text = mm.toStringAsFixed(mm < 10 ? 2 : 1);
+    // 0.50 -> 0.5, 1.00 -> 1
+    return '${text.replaceFirst(RegExp(r'\.?0+$'), '')} mm';
+  }
   late final int sizeStepsBetweenMinAndMax = ((sizeMax - sizeMin) / sizeStep)
       .round();
   final Object icon;

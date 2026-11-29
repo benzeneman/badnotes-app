@@ -246,7 +246,7 @@ Widget _sizeSlider(Pen pen, VoidCallback changed) {
   return InkSlider(
     label: 'Size',
     value: sqrt(((pen.options.size - pen.sizeMin) / range).clamp(0.0, 1.0)),
-    valueText: pen.options.size.toStringAsFixed(1),
+    valueText: pen.sizeLabel(pen.options.size),
     onChanged: (v) {
       final steps = (v * v * range / pen.sizeStep).round();
       pen.setSize(pen.sizeMin + steps * pen.sizeStep);
@@ -318,7 +318,7 @@ class _SizeDots extends StatelessWidget {
           Semantics(
             button: true,
             selected: slot == chosen,
-            label: 'Size ${size.toStringAsFixed(1)}',
+            label: 'Size ${pen.sizeLabel(size)}',
             child: InkResponse(
               radius: _target / 2,
               onTap: () {
