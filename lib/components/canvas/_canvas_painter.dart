@@ -1119,8 +1119,12 @@ class CanvasPainter extends CustomPainter {
       return;
     }
     // The whole stroke (baked into the page image, or drawn without tiles):
-    // the same, a layer for many small holes, else the kept-region clip.
-    if (_clearsManySmallHoles(stroke)) {
+    // a layer with the eraser's way cleared as stroked lines for ANY stroke
+    // with many holes (not only small ones) — this runs once per bake, not per
+    // frame, so the layer is cheap, and building a kept-region path difference
+    // over hundreds of holes to clip by cost ~1 s on the bake (and so on a
+    // zoom). Few holes keep the kept-region clip.
+    if (stroke.holes.length > 48) {
       canvas.saveLayer(bounds, Paint());
       draw();
       for (final (path, radius) in _holePaths(stroke)) {
