@@ -571,9 +571,9 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   var _settling = false;
 
   /// Corrects the transform if it's out of bounds: a page narrower than the
-  /// screen is kept in the middle, a wider one can't be scrolled past its
-  /// edges. Also while two fingers zoom: the page used to follow them off to
-  /// a side and was pulled back in 150 ms when they lifted, a shove that got
+  /// screen stays wholly on it, a wider one can't be scrolled past its
+  /// edges. Also while two fingers zoom: the page used to follow them off
+  /// screen and was pulled back in 150 ms when they lifted, a shove that got
   /// harder the faster the pinch.
   void onTransformChanged() {
     InkCache.markMoving();
@@ -642,8 +642,14 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
           translation.x,
           (length + Editor.gapBetweenPages * 3) * scale,
           width,
+          scale,
         ),
-        _keepInView(translation.y, height * scale, containerBounds.maxHeight),
+        _keepInView(
+          translation.y,
+          height * scale,
+          containerBounds.maxHeight,
+          scale,
+        ),
       );
     }
 
@@ -657,7 +663,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     );
     final margin = (width - (pagesWidth > 0 ? pagesWidth : width)) / 2;
     final shown = (pagesWidth > 0 ? pagesWidth : width) * scale;
-    final x = _keepInView(translation.x + margin * scale, shown, width);
+    final x = _keepInView(translation.x + margin * scale, shown, width, scale);
     // zoomed in, not past the top of the first page
     final y = scale >= 1 && translation.y > 0 ? -translation.y : 0.0;
     return (x, y);
@@ -708,12 +714,27 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   }
 
   /// How far to move content of size [content] at [position] so it stays in a
-  /// viewport of size [viewport]: centered if it fits, otherwise no gaps at
-  /// the edges.
-  static double _keepInView(double position, double content, double viewport) {
-    if (content <= viewport) return (viewport - content) / 2 - position;
-    if (position > 0) return -position;
-    if (position < viewport - content) return viewport - content - position;
+  /// viewport of size [viewport]. As in OneNote, the page goes where the
+  /// fingers take it and empty space can show beside it, up to half the
+  /// screen: it always reaches the screen's middle, so it can't get lost.
+  /// Pulled to the middle or to the screen's edges instead, a pinch at a
+  /// corner felt like the page was shoved. The range changes smoothly with
+  /// the zoom, so keeping it while pinching never jumps.
+  ///
+  /// At 100% there's none: a page that fits the screen stays put while
+  /// scrolling. It opens up smoothly as the zoom moves away from 100%.
+  static double _keepInView(
+    double position,
+    double content,
+    double viewport,
+    double scale,
+  ) {
+    final slack = viewport / 2 * min(1.0, (scale - 1).abs() / 0.25);
+    // at most [slack] of empty space at the start, the end too
+    final highest = max(slack, viewport - content);
+    final lowest = min(viewport - slack - content, 0.0);
+    if (position > highest) return highest - position;
+    if (position < lowest) return lowest - position;
     return 0;
   }
 

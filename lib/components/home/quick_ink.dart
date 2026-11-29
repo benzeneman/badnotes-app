@@ -119,7 +119,9 @@ class BoardStroke {
         size: size * width,
         thinning: tool == QuickTool.fountain ? 0.6 : 0.1,
         smoothing: 0.5,
-        streamline: 0.4,
+        // as the editor's pens: the line's end stays on the pen. With 0.4
+        // it trailed behind the pen, which felt like lag
+        streamline: 0,
         simulatePressure: false,
         isComplete: true,
       ),
@@ -321,7 +323,9 @@ class _QuickInkPadState extends State<QuickInkPad> {
           RepaintBoundary(
             child: CustomPaint(painter: BoardInkPainter(widget.ink)),
           ),
-          CustomPaint(painter: _LivePainter(_live)),
+          // its own layer: each move repaints only the live line, not the
+          // note card under it (shadow, text field)
+          RepaintBoundary(child: CustomPaint(painter: _LivePainter(_live))),
         ],
       );
       if (!_writing) return IgnorePointer(child: paint);
