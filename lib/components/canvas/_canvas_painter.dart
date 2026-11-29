@@ -207,11 +207,12 @@ class CanvasPainter extends CustomPainter {
   );
 
   /// The ink as it's shown now, as one picture of at most about 4 million
-  /// pixels; null for a page too big for one to be any use (a whiteboard)
-  /// or without images of its ink yet.
+  /// pixels; null for a page too big for one to be any use (a whiteboard).
+  /// Made from the page's images (made first if there are none yet): drawn
+  /// as strokes on every frame instead, a scribbled page zoomed in took the
+  /// GPU 270 ms a frame.
   ui.Image? _pinchPicture(Size size) {
     if (size.isEmpty || size.width * size.height > 50000000) return null;
-    if (!(inkCache?.hasImages(onlyLayer) ?? false)) return null;
     final scale = min(
       pixelScale ?? 1,
       min(
@@ -465,7 +466,7 @@ class CanvasPainter extends CustomPainter {
       } else if (!_wholePage) {
         cache.wholePages();
       }
-      if (tooBig && (InkCache.moving.value || tiles != null)) {
+      if (tooBig && (InkCache.moving.value || tiles != null || _wholePage)) {
         // under the tiles not made yet: the biggest image of the whole page
         scale = InkCache.largestScale(page.size);
       }
@@ -896,10 +897,22 @@ class CanvasPainter extends CustomPainter {
   /// Whether the ink on [area] is quick enough to draw on every frame of a
   /// zoom: the pens' triangles are, outlines (calligraphy, shapes) and
   /// pencil grains cost more, so only so many of those.
+  ///
+  /// Nor ink piled up over the area many times (a scribbled page): the GPU
+  /// fills every layer of it, each pixel several times over for smooth
+  /// edges, and a scribbled page zoomed in took it 220-290 ms a frame, all
+  /// through zooming out again. Its images and tiles, stretched till the
+  /// sharp tiles are made, instead.
   bool _quickToDraw(Rect area) {
     var heavy = 0, points = 0;
+    var covered = 0.0;
+    final most = area.width * area.height * 6;
     for (final stroke in strokes) {
-      if (!InkCache.strokeArea(stroke).overlaps(area)) continue;
+      final at = InkCache.strokeArea(stroke);
+      if (!at.overlaps(area)) continue;
+      final on = at.intersect(area);
+      covered += on.width * on.height;
+      if (covered > most) return false;
       points += stroke.length;
       if (stroke.inkVertices == null) heavy += stroke.length;
       // handwriting in fountain pen is outlines: a page full of it is
