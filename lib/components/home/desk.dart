@@ -166,8 +166,17 @@ class DeskFolderCard extends HookWidget {
             ),
           );
     return Builder(
-      builder: (context) => GestureDetector(
+      builder: (context) {
+        void menu() {
+          HapticFeedback.mediumImpact();
+          showFolderMenu(context, name: name, path: path, actions: actions);
+        }
+
+        // the name and count under it open it too, not just the folder
+        return GestureDetector(
         behavior: HitTestBehavior.opaque,
+        onTap: () => actions.onTap(name),
+        onLongPress: menu,
         onSecondaryTap: () =>
             showFolderMenu(context, name: name, path: path, actions: actions),
         child: Column(
@@ -175,15 +184,7 @@ class DeskFolderCard extends HookWidget {
           children: [
             Pressable(
               onTap: () => actions.onTap(name),
-              onLongPress: () {
-                HapticFeedback.mediumImpact();
-                showFolderMenu(
-                  context,
-                  name: name,
-                  path: path,
-                  actions: actions,
-                );
-              },
+              onLongPress: menu,
               child: art,
             ),
             const SizedBox(height: 10),
@@ -204,7 +205,8 @@ class DeskFolderCard extends HookWidget {
             ),
           ],
         ),
-      ),
+      );
+      },
     );
   }
 }
