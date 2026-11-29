@@ -145,7 +145,24 @@ class CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (paintInk && !_paintPinchPicture(canvas, size)) _paintInk(canvas, size);
+    if (paintInk && page.eraseLine != null) {
+      // the precise eraser pressed down: the page as it was, its way
+      // cleared out (see [EditorPage.strokesBeforeErase])
+      canvas.saveLayer(null, Paint());
+      _paintInk(canvas, size);
+      canvas.drawPath(
+        page.eraseLine!,
+        Paint()
+          ..style = .stroke
+          ..strokeWidth = page.eraseRadius * 2
+          ..strokeCap = .round
+          ..strokeJoin = .round
+          ..blendMode = .clear,
+      );
+      canvas.restore();
+    } else if (paintInk && !_paintPinchPicture(canvas, size)) {
+      _paintInk(canvas, size);
+    }
     if (!paintOverlays) return;
     for (final stroke in laserStrokes) _drawLaserStroke(canvas, stroke);
     // the stroke being drawn lives in [CurrentStrokePainter] so finished
