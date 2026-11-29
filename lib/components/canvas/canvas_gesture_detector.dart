@@ -520,6 +520,12 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   late final _zoomBench = ZoomBench(
     controller: widget._transformationController,
     viewport: () => Size(containerBounds.maxWidth, containerBounds.maxHeight),
+    origin: () {
+      final box = context.findRenderObject();
+      return box is RenderBox && box.attached
+          ? box.localToGlobal(Offset.zero)
+          : Offset.zero;
+    },
     begin: () {
       InteractiveCanvasViewer.fingersDown = true;
       InteractiveCanvasViewer.pinching = true;

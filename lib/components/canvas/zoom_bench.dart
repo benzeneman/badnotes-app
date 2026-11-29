@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:ui';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:badnotes/components/canvas/bench_flags.dart';
@@ -21,10 +22,17 @@ import 'package:vector_math/vector_math_64.dart';
 /// "corner"), `cycleMs` (one in-out cycle, 3000), `cycles` (2), and the
 /// [BenchFlags] `noInk`, `noBackground`, `noPinchPicture`, `noPaperPicture`,
 /// `noChrome`.
+///
+/// `write` (points, e.g. 1500): first a scribble written with a stylus in
+/// `writeMs` (2000), crossing itself as a hand scribbles, then `afterMs`
+/// (1500) with the pen lifted, measured as "writing" and "after pen lift";
+/// `pinch: false` stops there. Use a note kept for testing: the scribble
+/// stays on it.
 class ZoomBench {
   ZoomBench({
     required this.controller,
     required this.viewport,
+    required this.origin,
     required this.begin,
     required this.end,
   });
@@ -33,6 +41,9 @@ class ZoomBench {
 
   /// The canvas's size, to zoom around its middle.
   final Size Function() viewport;
+
+  /// Where the canvas is on the screen, for a stroke written on it.
+  final Offset Function() origin;
 
   /// Called as the fingers would land and start zooming, and as they lift.
   final VoidCallback begin, end;
@@ -97,12 +108,97 @@ class ZoomBench {
     return 0.6 + 0.4 * ease((t - 0.8) / 0.2);
   }
 
+  /// A stylus scribble of [count] points over [time], in the middle of the
+  /// canvas: up and down loops drifting across, as a hand scribbles.
+  Future<void> _scribble(int count, Duration time) async {
+    final size = viewport();
+    final at = origin();
+    final middle = at + Offset(size.width / 2, size.height / 2);
+    final width = size.width * 0.3, height = size.height * 0.4;
+    Offset point(int i) {
+      final t = i / max(count - 1, 1);
+      final loop = t * count / 60 * 2 * pi;
+      return middle +
+          Offset(
+            (t - 0.5) * width + cos(loop * 0.5) * width * 0.08,
+            sin(loop) * height / 2,
+          );
+    }
+
+    const pointer = 9999;
+    final binding = GestureBinding.instance;
+    final start = Stopwatch()..start();
+    Duration stamp() => start.elapsed;
+    binding.handlePointerEvent(
+      PointerDownEvent(
+        pointer: pointer,
+        kind: PointerDeviceKind.stylus,
+        position: point(0),
+        pressure: 0.5,
+        timeStamp: stamp(),
+      ),
+    );
+    var sent = 1;
+    final done = Completer<void>();
+    void frame(Duration _) {
+      final due = min(
+        count,
+        (start.elapsedMicroseconds / time.inMicroseconds * count).ceil(),
+      );
+      for (; sent < due; sent++) {
+        final p = point(sent);
+        binding.handlePointerEvent(
+          PointerMoveEvent(
+            pointer: pointer,
+            kind: PointerDeviceKind.stylus,
+            position: p,
+            delta: p - point(sent - 1),
+            pressure: 0.5,
+            timeStamp: stamp(),
+          ),
+        );
+      }
+      if (sent >= count) {
+        binding.handlePointerEvent(
+          PointerUpEvent(
+            pointer: pointer,
+            kind: PointerDeviceKind.stylus,
+            position: point(count - 1),
+            timeStamp: stamp(),
+          ),
+        );
+        done.complete();
+        return;
+      }
+      SchedulerBinding.instance.scheduleFrameCallback(frame);
+    }
+
+    SchedulerBinding.instance.scheduleFrameCallback(frame);
+    SchedulerBinding.instance.scheduleFrame();
+    await done.future;
+  }
+
   Future<void> _run(Directory dir, Map<String, dynamic> options) async {
-    final during = <FrameTiming>[], after = <FrameTiming>[];
-    var pinching = true;
+    final phases = <String, List<FrameTiming>>{};
+    var phase = 'pinching';
     void record(List<FrameTiming> timings) =>
-        (pinching ? during : after).addAll(timings);
+        phases.putIfAbsent(phase, () => []).addAll(timings);
     SchedulerBinding.instance.addTimingsCallback(record);
+
+    final write = (options['write'] as num?)?.toInt() ?? 0;
+    if (write > 0) {
+      phase = 'writing';
+      await _scribble(
+        write,
+        Duration(milliseconds: (options['writeMs'] as num?)?.toInt() ?? 2000),
+      );
+      phase = 'after pen lift';
+      await Future<void>.delayed(
+        Duration(milliseconds: (options['afterMs'] as num?)?.toInt() ?? 1500),
+      );
+      phase = 'pinching';
+    }
+    final doPinch = options['pinch'] != false;
 
     final from = controller.value.clone();
     final scale0 = from.getMaxScaleOnAxis();
@@ -143,7 +239,9 @@ class ZoomBench {
       return done.future.then((_) => end());
     }
 
-    if (separate) {
+    if (!doPinch) {
+      // no pinch
+    } else if (separate) {
       for (int i = 0; i < cycles; i++) {
         await pinch(1);
         await Future<void>.delayed(const Duration(milliseconds: 500));
@@ -151,9 +249,11 @@ class ZoomBench {
     } else {
       await pinch(cycles);
     }
-    pinching = false;
-    // the page made sharp again after the fingers lift
-    await Future<void>.delayed(const Duration(seconds: 3));
+    if (doPinch) {
+      phase = 'after lifting';
+      // the page made sharp again after the fingers lift
+      await Future<void>.delayed(const Duration(seconds: 3));
+    }
     SchedulerBinding.instance.removeTimingsCallback(record);
 
     Map<String, Object> stats(List<FrameTiming> frames) {
@@ -185,8 +285,8 @@ class ZoomBench {
       jsonEncode({
         'options': options,
         'pinch seconds': cycles * cycle.inMilliseconds / 1000,
-        'pinching': stats(during),
-        'after lifting': stats(after),
+        for (final MapEntry(:key, :value) in phases.entries)
+          key: stats(value),
       }),
     );
   }
