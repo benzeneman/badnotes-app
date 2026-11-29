@@ -1,4 +1,3 @@
-import 'package:badnotes/components/home/desk.dart';
 import 'package:badnotes/components/home/folder_info.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
 import 'package:badnotes/components/ui/bn_home_dialogs.dart';
@@ -6,8 +5,8 @@ import 'package:badnotes/components/ui/ui.dart';
 import 'package:badnotes/i18n/strings.g.dart';
 import 'package:flutter/material.dart';
 
-/// Lets the user name a new folder and pick its colour and icon (design
-/// N05), with a live preview of the folder as it will look on the desk.
+/// Lets the user name a new folder and pick its colour (design N05), with a
+/// live preview of how it will look.
 class NewFolderDialog extends StatefulWidget {
   const new({
     super.key,
@@ -19,8 +18,8 @@ class NewFolderDialog extends StatefulWidget {
   final void Function(String) createFolder;
   final bool Function(String) doesFolderExist;
 
-  /// Receives the picked colour and icon right after [createFolder] runs;
-  /// storing them is the caller's job.
+  /// Receives the picked colour right after [createFolder] runs; storing it
+  /// is the caller's job.
   final ValueChanged<FolderStyle>? onColor;
 
   @override
@@ -79,25 +78,9 @@ class _NewFolderDialogState extends State<NewFolderDialog> {
                 listenable: _name,
                 builder: (context, _) {
                   final typed = _name.text.trim();
-                  // the folder as the desk shows it, as in the edit dialog
-                  return Container(
-                    height: 190,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: BadNotesColors.of(context).previewBg,
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    child: SizedBox(
-                      width: 190,
-                      child: BnFolderTile(
-                        name: typed.isEmpty ? placeholder : typed,
-                        count: '0 items',
-                        color: _style.shades,
-                        icon: _style.icon,
-                        peeks: const [],
-                        height: 140,
-                      ),
-                    ),
+                  return _FolderPreview(
+                    color: _style.shades,
+                    name: typed.isEmpty ? placeholder : typed,
                   );
                 },
               ),
@@ -141,16 +124,6 @@ class _NewFolderDialogState extends State<NewFolderDialog> {
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
-              const BnFieldLabel('Icon', bottom: 10),
-              FolderIconPicker(
-                selected: _style.icon,
-                onChanged: (icon) => setState(
-                  () => _style = icon == null
-                      ? _style.copyWith(noIcon: true)
-                      : _style.copyWith(icon: icon),
-                ),
-              ),
               const SizedBox(height: 24),
               Wrap(
                 alignment: WrapAlignment.end,
@@ -166,6 +139,89 @@ class _NewFolderDialogState extends State<NewFolderDialog> {
                 ],
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A slightly tilted mock-up of the folder being made, on a pale backdrop.
+class _FolderPreview extends StatelessWidget {
+  const new({required this.color, required this.name});
+
+  final BnFolderShades color;
+  final String name;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = BadNotesColors.of(context);
+    final side = BorderSide(color: colors.hairline);
+
+    final tab = Container(
+      width: 72,
+      height: 16,
+      decoration: BoxDecoration(
+        color: color.back,
+        border: Border(top: side, left: side, right: side),
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(8)),
+      ),
+    );
+
+    final body = Container(
+      height: 100,
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+      decoration: BoxDecoration(
+        color: color.back,
+        border: Border.fromBorderSide(side),
+        borderRadius: const BorderRadius.only(
+          topRight: Radius.circular(16),
+          bottomLeft: Radius.circular(16),
+          bottomRight: Radius.circular(16),
+        ),
+        boxShadow: BnShadows.floating,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            '0 items',
+            style: BnType.micro.copyWith(
+              fontWeight: FontWeight.w600,
+              color: BnColors.text,
+            ),
+          ),
+          Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              color: BnColors.text,
+            ),
+          ),
+        ],
+      ),
+    );
+
+    return Container(
+      height: 150,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: colors.previewBg,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Transform.rotate(
+        angle: -0.052,
+        child: AnimatedContainer(
+          duration: BnMotion.fast,
+          width: 190,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [tab, body],
           ),
         ),
       ),

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:badnotes/components/home/cloud_status.dart';
 import 'package:badnotes/components/home/desk.dart';
@@ -14,7 +13,6 @@ import 'package:badnotes/components/home/home_shell.dart';
 import 'package:badnotes/components/home/new_note_button.dart';
 import 'package:badnotes/components/home/photos_view.dart';
 import 'package:badnotes/components/home/quick_board_view.dart';
-import 'package:badnotes/components/home/trash.dart';
 import 'package:badnotes/components/lock/lock_ui.dart';
 import 'package:badnotes/components/theming/apple_ui.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
@@ -78,10 +76,6 @@ class _BrowsePageState extends State<BrowsePage> {
   String? _listedPath;
 
   final ValueNotifier<List<String>> selectedFiles = ValueNotifier([]);
-
-  /// When each folder (by name) and notebook (by path) here last changed,
-  /// for mixing them in one grid by time; read off the build.
-  var _times = <String, DateTime>{};
 
   var _filter = DeskFilter.all;
 
@@ -155,55 +149,8 @@ class _BrowsePageState extends State<BrowsePage> {
       children = DirectoryChildren([], []);
     }
     _listedPath = path;
-    if (!stows.homeSeparateFolders.value && children != null) {
-      _times = await _readTimes(children!, path);
-    }
 
     if (mounted) setState(() {});
-  }
-
-  /// [_times] for [children] of [path]: a notebook's file time, a folder's
-  /// own time or its newest notebook's, whichever is later.
-  static Future<Map<String, DateTime>> _readTimes(
-    DirectoryChildren children,
-    String? path,
-  ) async {
-    final base = path ?? '';
-    Future<DateTime?> modified(FileSystemEntity entity) async {
-      // async on purpose: this runs after each listing, not to block it
-      // ignore: avoid_slow_async_io
-      final stat = await entity.stat();
-      return stat.type == FileSystemEntityType.notFound ? null : stat.modified;
-    }
-
-    Future<DateTime?> folderTime(String folder) async {
-      final own = await modified(Directory(FileManager.getFile(folder).path));
-      final inside = await FileManager.getChildrenOfDirectory(
-        folder,
-        sortMetric: .lastModifiedNewToOld,
-      );
-      final newest = inside?.files.where((f) => !isHiddenName(f)).firstOrNull;
-      final note = newest == null
-          ? null
-          : await modified(
-              FileManager.getFile('$folder/$newest${Editor.extension}'),
-            );
-      if (own == null || note == null) return own ?? note;
-      return note.isAfter(own) ? note : own;
-    }
-
-    final times = <String, DateTime>{};
-    await Future.wait([
-      for (final file in children.files)
-        modified(FileManager.getFile('$base/$file${Editor.extension}')).then(
-          (t) => t == null ? null : times['$base/$file'] = t,
-        ),
-      for (final folder in children.directories)
-        folderTime('$base/$folder').then(
-          (t) => t == null ? null : times[folder] = t,
-        ),
-    ]);
-    return times;
   }
 
   void onDirectoryTap(String folder) {
@@ -269,7 +216,7 @@ class _BrowsePageState extends State<BrowsePage> {
     },
     delete: (String folderName) async {
       final folderPath = '${path ?? ''}/$folderName';
-      await Trash.moveFolderToTrash(folderPath);
+      await FileManager.deleteDirectory(folderPath);
       findChildrenOfPath();
     },
   );
@@ -290,7 +237,7 @@ class _BrowsePageState extends State<BrowsePage> {
         return children?.isEmpty ?? true;
       },
       delete: (_) async {
-        await Trash.moveFolderToTrash(path!);
+        await FileManager.deleteDirectory(path!);
         onPathComponentTap(parent);
       },
     );
@@ -310,8 +257,6 @@ class _BrowsePageState extends State<BrowsePage> {
   Widget build(BuildContext context) {
     useListenable(stows.homeLayout);
     useListenable(stows.homeCoverSize);
-    useListenable(stows.homeShowBoard);
-    useListenable(stows.homeSeparateFolders);
     final favorites = useValueListenable(stows.favoriteNotes);
     useEffect(() {
       NoteFactsCache.scan();
@@ -326,8 +271,6 @@ class _BrowsePageState extends State<BrowsePage> {
     // a deleted or renamed tag shows everything again
     final tag = tags.colors.containsKey(_tag) ? _tag : null;
     useOnListenableChange(stows.browseSortMetric, findChildrenOfPath);
-    // mixed by time needs the times
-    useOnListenableChange(stows.homeSeparateFolders, findChildrenOfPath);
     useListenable(NoteLocks.changes);
     // Entering or leaving a folder fades the new content in. Slivers can't
     // go in an AnimatedSwitcher, so they fade together on one controller.
@@ -413,10 +356,7 @@ class _BrowsePageState extends State<BrowsePage> {
         children: [
           CustomScrollView(
             slivers: [
-              // the insets are read in small builders, so a keyboard
-              // opening (a rename) doesn't rebuild the grid each frame
-              Builder(
-                builder: (context) => SliverPadding(
+              SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   margin,
                   MediaQuery.paddingOf(context).top + (selecting ? 14 : 26),
@@ -431,7 +371,6 @@ class _BrowsePageState extends State<BrowsePage> {
                           onSelectAll: () => selectedFiles.value = files,
                         )
                       : const HomeHeader(),
-                ),
                 ),
               ),
               if (selecting)
@@ -498,25 +437,20 @@ class _BrowsePageState extends State<BrowsePage> {
                 ))
                   faded(section),
               SliverToBoxAdapter(
-                child: Builder(
-                  builder: (context) =>
-                      SizedBox(height: HomeChrome.bottomRoom(context)),
-                ),
+                child: SizedBox(height: HomeChrome.bottomRoom(context)),
               ),
             ],
           ),
           const SyncErrorBanner(),
-          Builder(
-            builder: (context) => Positioned(
-              left: 12,
-              right: 12,
-              bottom: HomeChrome.safeBottom(context) + 18,
-              child: Center(
-                // kept built while hidden, so it can slide away
-                child: BnSlideFade(
-                  visible: selecting,
-                  child: NotebookSelectionBar(selectedFiles: selectedFiles),
-                ),
+          Positioned(
+            left: 12,
+            right: 12,
+            bottom: HomeChrome.safeBottom(context) + 18,
+            child: Center(
+              // kept built while hidden, so it can slide away
+              child: BnSlideFade(
+                visible: selecting,
+                child: NotebookSelectionBar(selectedFiles: selectedFiles),
               ),
             ),
           ),
@@ -650,7 +584,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 stows.favoriteNotes,
               ).contains(Favorites.folderKey(folderPath));
               return HomeTitle(
-                leading: FolderGlyph(color: style.shades, icon: style.icon),
+                leading: FolderGlyph(color: style.shades),
                 title: parts.last,
                 caption: info == null
                     ? null
@@ -733,32 +667,13 @@ class _BrowsePageState extends State<BrowsePage> {
     required bool showFolders,
     required bool showNotebooks,
   }) {
-    final board =
-        stows.homeShowBoard.value &&
-        isAtRoot &&
-        !_allFolders &&
-        _filter == .all;
+    final board = isAtRoot && !_allFolders && _filter == .all;
     final wide = HomeChrome.isWide(context);
     final right = board && wide ? 0.0 : margin;
-    // folders and notebooks in one grid, when that's chosen
-    final together =
-        !stows.homeSeparateFolders.value &&
-        showFolders &&
-        showNotebooks &&
-        stows.homeLayout.value != HomeLayout.list;
     final main = [
-      if (showFolders && !together)
-        _foldersSection(context, folders, isAtRoot, margin, right),
+      if (showFolders) _foldersSection(context, folders, isAtRoot, margin, right),
       if (showNotebooks)
-        _notebooksSection(
-          context,
-          files,
-          isAtRoot,
-          margin,
-          right,
-          menu,
-          folders: together ? folders : null,
-        ),
+        _notebooksSection(context, files, isAtRoot, margin, right, menu),
       if (showNotebooks && pdfs.isNotEmpty)
         SliverPadding(
           padding: EdgeInsets.fromLTRB(margin, 32, right, 0),
@@ -820,23 +735,13 @@ class _BrowsePageState extends State<BrowsePage> {
     double right,
   ) {
     final onDesk = isAtRoot && !_allFolders && _filter != .folders;
-    if (onDesk && HomeChrome.isPhone(context)) {
-      return _folderRow(context, folders, margin);
-    }
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(margin, 0, right, 28),
       sliver: SliverLayoutBuilder(
         builder: (context, constraints) {
-          // as many and as wide as the notebooks' covers under them, a
-          // folder lying as usual with its name and count under it, as a
-          // notebook's are under its cover
-          final (:columns, :tileWidth, :gap) = DocumentGrid.layout(
-            context,
-            constraints.crossAxisExtent,
-          );
-          final tileHeight =
-              tileWidth * 0.78 + 10 + MediaQuery.textScalerOf(context).scale(40);
-          final list = stows.homeLayout.value == HomeLayout.list;
+          final width = constraints.crossAxisExtent;
+          final columns = width >= 560 ? 5 : (width >= 380 ? 3 : 2);
+          const gap = 16.0;
           // on the desk, one row and "See all"
           final shown = onDesk && folders.length > columns - 1
               ? folders.take(columns - 1).toList()
@@ -853,64 +758,26 @@ class _BrowsePageState extends State<BrowsePage> {
                     onAction: () => setState(() => _allFolders = true),
                   ),
                 ),
-              if (list)
-                // the list view: folders are rows too, as notebooks are
-                DecoratedSliver(
-                  decoration: BoxDecoration(
-                    color: BadNotesColors.of(context).surface,
-                    border: Border.all(
-                      color: BadNotesColors.of(context).hairline,
-                    ),
-                    borderRadius: const BorderRadius.all(
-                      Radius.circular(BnRadius.card),
-                    ),
-                    boxShadow: BnShadows.card,
-                  ),
-                  sliver: SliverList.separated(
-                    itemCount: shown.length,
-                    separatorBuilder: (context, _) => SizedBox(
-                      height: 1,
-                      child: ColoredBox(
-                        color: BadNotesColors.of(context).divider,
-                      ),
-                    ),
-                    itemBuilder: (context, i) => DeskFolderRow(
-                      key: ValueKey(shown[i]),
-                      name: shown[i],
-                      path: '${path ?? ''}/${shown[i]}',
-                      actions: folderActions,
-                    ),
-                  ),
-                )
-              else
               SliverGrid.builder(
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: columns,
                   crossAxisSpacing: gap,
                   mainAxisSpacing: gap + 12,
-                  mainAxisExtent: tileHeight,
+                  mainAxisExtent: 104,
                 ),
                 itemCount: count,
                 itemBuilder: (context, i) {
                   if (i == shown.length) {
-                    return Align(
-                      alignment: Alignment.topCenter,
-                      child: AspectRatio(
-                        aspectRatio: 1 / 0.78,
-                        child: BnNewFolderTile(
-                          label: t.home.newFolder.newFolder,
-                          onTap: () =>
-                              HomeChrome.newMenu.value.newFolder(context),
-                        ),
-                      ),
+                    return BnNewFolderTile(
+                      label: t.home.newFolder.newFolder,
+                      onTap: () => HomeChrome.newMenu.value.newFolder(context),
                     );
                   }
-                  return DeskFolderCard(
+                  return DeskFolderTile(
                     key: ValueKey(shown[i]),
                     name: shown[i],
                     path: '${path ?? ''}/${shown[i]}',
                     actions: folderActions,
-                    standing: false,
                   );
                 },
               ),
@@ -921,70 +788,19 @@ class _BrowsePageState extends State<BrowsePage> {
     );
   }
 
-  /// The desk's folders on a phone: one row that scrolls sideways, edge to
-  /// edge, with "New folder" at its end. A grid there showed one folder.
-  Widget _folderRow(BuildContext context, List<String> folders, double margin) {
-    final withNew = _filter != .favorites;
-    return SliverPadding(
-      padding: const EdgeInsets.only(bottom: 28),
-      sliver: SliverToBoxAdapter(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: margin),
-              child: BnSectionHeader(
-                title: 'Folders',
-                action: folders.isNotEmpty ? 'See all' : null,
-                onAction: () => setState(() => _allFolders = true),
-              ),
-            ),
-            SizedBox(
-              height: 104,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                padding: EdgeInsets.symmetric(horizontal: margin),
-                itemCount: folders.length + (withNew ? 1 : 0),
-                separatorBuilder: (_, _) => const SizedBox(width: 12),
-                // two and a bit show at 360 dp, so the row reads as one
-                // that scrolls
-                itemBuilder: (context, i) => SizedBox(
-                  width: 148,
-                  child: i == folders.length
-                      ? BnNewFolderTile(
-                          label: t.home.newFolder.newFolder,
-                          onTap: () =>
-                              HomeChrome.newMenu.value.newFolder(context),
-                        )
-                      : DeskFolderTile(
-                          key: ValueKey(folders[i]),
-                          name: folders[i],
-                          path: '${path ?? ''}/${folders[i]}',
-                          actions: folderActions,
-                        ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _notebooksSection(
     BuildContext context,
     List<String> files,
     bool isAtRoot,
     double margin,
     double right,
-    NewDocumentMenu menu, {
-    List<String>? folders,
-  }) {
+    NewDocumentMenu menu,
+  ) {
     final sort = stows.browseSortMetric.value;
     final byName = sort == .nameAToZ || sort == .nameZToA;
     final colors = BadNotesColors.of(context);
     final header = BnSectionHeader(
-      title: folders == null ? 'Notebooks' : 'Notebooks and folders',
+      title: 'Notebooks',
       trailing: Builder(
         builder: (context) => GestureDetector(
           behavior: HitTestBehavior.opaque,
@@ -1020,31 +836,9 @@ class _BrowsePageState extends State<BrowsePage> {
             files: files,
             selectedFiles: selectedFiles,
             onNew: isAtRoot ? null : () => menu.newNotebook(context),
-            // one list, not folders first: by name or time across both
-            mixed: folders == null
-                ? null
-                : [
-                    for (final e in mixedOrder([
-                      for (final f in folders)
-                        (name: f, isFolder: true, time: _times[f]),
-                      for (final f in files)
-                        (name: p.basename(f), isFolder: false, time: _times[f]),
-                    ], sort))
-                      if (e.isFolder)
-                        DeskFolderCard(
-                          key: ValueKey('folder ${e.name}'),
-                          name: e.name,
-                          path: '${path ?? ''}/${e.name}',
-                          actions: folderActions,
-                        )
-                      else
-                        '${path ?? ''}/${e.name}',
-                  ],
           ),
           // a filter that leaves nothing would show a bare header
-          if (files.isEmpty &&
-              (folders?.isEmpty ?? true) &&
-              (_filter != .all || _tag != null))
+          if (files.isEmpty && (_filter != .all || _tag != null))
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 60),

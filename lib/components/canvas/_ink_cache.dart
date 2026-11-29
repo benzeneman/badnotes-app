@@ -76,31 +76,6 @@ class InkCache {
     });
   }
 
-  /// Whether two fingers are zooming the pages: from the first change of zoom
-  /// they make until they lift. Pages draw the ink on screen as it is
-  /// meanwhile, sharp at any zoom, instead of their images stretched.
-  static final pinchZoom = ValueNotifier(false);
-
-  /// Where the last paint drew the ink as it is for [pinchZoom]: once the
-  /// part of the page on screen goes past it, it's painted again.
-  Rect? sharpArea;
-
-  /// The page's ink as one picture, made as a pinch begins and shown bigger
-  /// or smaller through it instead of the ink ([CanvasPainter]); let go of
-  /// once the fingers lift.
-  ui.Image? pinchImage;
-
-  /// What [pinchImage] shows ([CanvasPainter]'s signature of the ink): kept
-  /// from one pinch to the next while that's the same, so a pinch doesn't
-  /// begin with a frame making it again.
-  Object? pinchImageOf;
-
-  void dropPinchImage() {
-    pinchImage?.dispose();
-    pinchImage = null;
-    pinchImageOf = null;
-  }
-
   /// Ticks when the zoom stops changing, for pages to paint the tiles for it.
   static final _zoomStopped = ValueNotifier(0);
   static ValueListenable<int> get zoomStopped => _zoomStopped;
@@ -380,15 +355,7 @@ class InkCache {
   }
 
   void _visibleChanged() {
-    final visible = _visible?.value;
-    if (visible == null) return;
-    final sharp = sharpArea;
-    if (_tiled ||
-        (sharp != null &&
-            pinchZoom.value &&
-            sharp.expandToInclude(visible) != sharp)) {
-      viewMoved.value++;
-    }
+    if (_tiled && _visible?.value != null) viewMoved.value++;
   }
 
   /// Pixels across a tile.
@@ -455,7 +422,6 @@ class InkCache {
 
   /// Lets go of the images, for when they can't be used for a while.
   void dispose() {
-    dropPinchImage();
     _visible?.removeListener(_visibleChanged);
     _visible = null;
     for (final tiles in _tiles.values) {
@@ -532,9 +498,10 @@ class _Tiles {
   /// Tiles being made, across all pages: each is a little work for the GPU,
   /// and many at once held up frames.
   static var _making = 0;
-  // Two: four at once (512 px of thick ink each) took the tablet's GPU 40 to
-  // 77 ms right after a pinch, a hitch as the fingers lifted.
-  static const _atOnce = 2;
+  // Four since pens are drawn as triangles ([Stroke.inkVertices]): a tile
+  // is quick to make now, and two at a time left a zoomed page blurry for a
+  // second or two.
+  static const _atOnce = 4;
 
   /// Tiles kept for a page, about a megabyte each.
   static const _kept = 40;

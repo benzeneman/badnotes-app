@@ -146,8 +146,6 @@ class _SearchPanel extends HookWidget {
     final docs = useFuture(useMemoized(() => SearchIndex.docs, [written]));
     useEffect(() {
       QuickBoard.load();
-      // notes not indexed yet (typed and PDF text too): in the background
-      unawaited(HandwritingOcr.backfill());
       return null;
     }, const []);
     final board = useValueListenable(QuickBoard.items);
@@ -255,7 +253,7 @@ class _SearchPanel extends HookWidget {
             children: [
               if (pages.isNotEmpty &&
                   (show == _Kind.all || show == _Kind.handwriting)) ...[
-                section('On pages'),
+                section('In handwriting'),
                 for (final (doc, page, line, rects) in pages.take(12))
                   _PageHit(
                     doc: doc,
@@ -436,7 +434,7 @@ class _SearchPanel extends HookWidget {
                       children: [
                         for (final (k, label, n) in [
                           (_Kind.all, 'All', total),
-                          (_Kind.handwriting, 'Pages', pages.length),
+                          (_Kind.handwriting, 'Handwriting', pages.length),
                           (_Kind.notebooks, 'Notebooks', notebooks.length),
                           (_Kind.pins, 'Quick notes', pins.length),
                         ])

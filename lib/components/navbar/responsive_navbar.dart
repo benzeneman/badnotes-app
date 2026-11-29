@@ -69,20 +69,18 @@ class ResponsiveNavbar extends HookWidget {
     useListenable(stows.locale); // the dock's labels follow the language
     // no dock while the keyboard is up or notes are being selected
     final selecting = useValueListenable(HomeChrome.selecting);
-    final keyboardUp = MediaQuery.viewInsetsOf(context).bottom != 0;
-    final padding = MediaQuery.paddingOf(context);
+    final media = MediaQuery.of(context);
+    final keyboardUp = media.viewInsets.bottom != 0;
     final showDock = !keyboardUp && !selecting;
     final dockRoom = HomeChrome.bottomRoom(context);
 
     // The page is told the dock is part of its bottom safe area, so it can
     // scroll under the dock and still end above it. The selection bar takes
-    // the same room, so starting a selection doesn't move the page. With
-    // the keyboard up it switches once (hidden under the keyboard), so pages
-    // reading the padding don't rebuild on every keyboard frame.
+    // the same room, so starting a selection doesn't move the page.
     final page = MediaQuery(
-      data: MediaQuery.of(context).copyWith(
-        padding: padding.copyWith(
-          bottom: keyboardUp ? padding.bottom : dockRoom,
+      data: media.copyWith(
+        padding: media.padding.copyWith(
+          bottom: keyboardUp ? media.padding.bottom : dockRoom,
         ),
       ),
       child: body,
@@ -97,10 +95,9 @@ class ResponsiveNavbar extends HookWidget {
           Positioned(
             left: 0,
             right: 0,
-            bottom: padding.bottom + _dockLift,
+            bottom: media.padding.bottom + _dockLift,
             child: Center(
-              child: _FitPhone(
-                child: BnSlideFade(
+              child: BnSlideFade(
                 visible: showDock,
                 child: Material(
                   type: MaterialType.transparency,
@@ -111,12 +108,11 @@ class ResponsiveNavbar extends HookWidget {
                           ? selectedIndex
                           : -1,
                       onSelect: (i) => onDestinationSelected(context, i),
-                      compact: MediaQuery.sizeOf(context).width < 900,
+                      compact: media.size.width < 900,
                       newLabel: 'New',
                       onNew: () => _openNewMenu(context),
                     ),
                   ),
-                ),
                 ),
               ),
             ),
@@ -132,23 +128,6 @@ class ResponsiveNavbar extends HookWidget {
     final dock = dockContext.findRenderObject()! as RenderBox;
     final topLeft = dock.localToGlobal(Offset(dock.size.width - 100, 0));
     HomeChrome.newMenu.value.show(dockContext, topLeft & const Size(100, 1));
-  }
-}
-
-/// On a phone, shrinks [child] to fit 16 dp in from the sides: a large
-/// text size or a long "New" would otherwise push the dock off screen.
-class _FitPhone extends StatelessWidget {
-  const _FitPhone({required this.child});
-
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!HomeChrome.isPhone(context)) return child;
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: FittedBox(fit: BoxFit.scaleDown, child: child),
-    );
   }
 }
 

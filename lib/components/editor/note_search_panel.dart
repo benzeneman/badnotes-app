@@ -1,11 +1,13 @@
 import 'dart:math';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/editor/handwriting_ocr.dart';
 import 'package:badnotes/components/theming/apple_ui.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
-import 'package:badnotes/components/ui/ui.dart';
+import 'package:badnotes/components/theming/badnotes_tokens.dart';
+import 'package:badnotes/components/ui/bn_controls.dart';
 import 'package:badnotes/data/editor/page.dart';
 
 /// One place a search term was found.
@@ -99,22 +101,7 @@ SearchHit? _handwritingHit(int pageIndex, OcrLine line, String q) {
   return null;
 }
 
-/// Opens [panel] the way the home search opens: a card that pops in at the
-/// top, over a scrim.
-void openNoteSearch(BuildContext context, NoteSearchPanel panel) {
-  showGeneralDialog<void>(
-    context: context,
-    barrierDismissible: true,
-    barrierLabel: 'Close search',
-    barrierColor: BadNotesColors.of(context).scrim,
-    transitionDuration: BnMotion.normal,
-    pageBuilder: (context, _, _) => BnAboveKeyboard(child: panel),
-    transitionBuilder: (context, animation, _, child) =>
-        bnPopIn(context, animation, child, alignment: Alignment.topCenter),
-  );
-}
-
-/// The search card (see [openNoteSearch]) that searches the open note's typed text, handwriting and
+/// Right-hand panel that searches the open note's typed text, handwriting and
 /// pdf text, and goes to its results.
 class NoteSearchPanel extends StatefulWidget {
   const new({
@@ -159,8 +146,8 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
   void _go(List<SearchHit> hits, int i, {bool close = false}) {
     // Dart's % never gives a negative: up from the first goes to the last
     setState(() => _selected = i % hits.length);
-    // the card covers the page
-    if (close) Navigator.pop(context);
+    // on a phone the panel covers the page
+    if (close && MediaQuery.sizeOf(context).width < 700) Navigator.pop(context);
     widget.showHit(hits[_selected], _query);
   }
 
@@ -172,24 +159,11 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
   @override
   Widget build(BuildContext context) {
     final colors = BadNotesColors.of(context);
-    final size = MediaQuery.sizeOf(context);
-    return Align(
-      alignment: Alignment.topCenter,
-      child: Padding(
-        padding: EdgeInsets.fromLTRB(
-          16,
-          MediaQuery.paddingOf(context).top + 24,
-          16,
-          16,
-        ),
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 620,
-            maxHeight: size.height - 80,
-          ),
-          child: BnPopover(
-            padding: EdgeInsets.zero,
-            child: StreamBuilder(
+    return Drawer(
+      width: 340,
+      backgroundColor: colors.surface,
+      child: SafeArea(
+        child: StreamBuilder(
           stream: _texts,
           builder: (context, snapshot) {
             final all = searchNote(snapshot.data ?? const [], _query);
@@ -205,61 +179,21 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
             final pageCount = {for (final hit in hits) hit.pageIndex}.length;
             final loading = snapshot.connectionState != ConnectionState.done;
             return Column(
-              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: .stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 14, 8, 14),
+                  padding: const EdgeInsets.fromLTRB(12, 12, 4, 8),
                   child: Row(
                     children: [
-                      Icon(BnIcons.search, size: 22, color: colors.text),
-                      const SizedBox(width: 12),
                       Expanded(
-                        child: TextField(
+                        child: CupertinoSearchTextField(
                           autofocus: true,
+                          placeholder: 'Search this note and its PDF',
                           onChanged: (query) => setState(() {
                             _query = query;
                             _kind = null;
                             _selected = 0;
                           }),
-                          style: BnType.title.copyWith(
-                            color: colors.text,
-                            fontSize: 26,
-                          ),
-                          decoration: InputDecoration(
-                            filled: false,
-                            isCollapsed: true,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            hintText: 'Search this note and its PDF',
-                            hintStyle: BnType.title.copyWith(
-                              color: colors.faint,
-                              fontSize: 22,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Material(
-                        color: colors.sunkenSoft,
-                        shape: const StadiumBorder(),
-                        child: InkWell(
-                          customBorder: const StadiumBorder(),
-                          onTap: () => Navigator.of(context).pop(),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 10,
-                            ),
-                            child: Text(
-                              'Cancel',
-                              style: BnType.body.copyWith(
-                                color: colors.text,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
                         ),
                       ),
                       Builder(
@@ -282,13 +216,10 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
                     ],
                   ),
                 ),
-                if (loading)
-                  const LinearProgressIndicator(minHeight: 2)
-                else
-                  SizedBox(height: 1, child: ColoredBox(color: colors.divider)),
+                if (loading) const LinearProgressIndicator(minHeight: 2),
                 if (all.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
                     child: Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -317,19 +248,17 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
                   ),
                 if (hits.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 10, 24, 0),
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
                     child: Text(
                       '${hits.length} result${hits.length == 1 ? '' : 's'} · '
                       '$pageCount page${pageCount == 1 ? '' : 's'}',
                       style: BnType.caption.copyWith(color: colors.muted),
                     ),
                   ),
-                Flexible(
+                Expanded(
                   child: hits.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 40),
+                      ? Center(
                           child: Text(
-                            textAlign: TextAlign.center,
                             _query.trim().isEmpty
                                 ? 'Type a word to search'
                                 : loading
@@ -339,8 +268,7 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
                           ),
                         )
                       : ListView(
-                          shrinkWrap: true,
-                          padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                           children: [
                             for (final (i, hit) in hits.indexed) ...[
                               if (i == 0 ||
@@ -373,7 +301,7 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
                 ),
                 if (hits.isNotEmpty)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
                     child: Row(
                       spacing: 8,
                       children: [
@@ -400,8 +328,6 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
               ],
             );
           },
-            ),
-          ),
         ),
       ),
     );

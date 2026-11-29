@@ -20,6 +20,7 @@ import 'package:badnotes/data/pro/pro.dart';
 import 'package:badnotes/data/routes.dart';
 import 'package:badnotes/i18n/strings.g.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:badnotes/components/home/home_shell.dart';
 import 'package:badnotes/components/home/note_tags.dart';
@@ -136,7 +137,7 @@ class _SettingsPageState extends State<SettingsPage> {
   void _open(BuildContext context, _Part part) {
     if (part == .about) return AppInfo.show(context);
     Navigator.of(context).push(
-      MaterialPageRoute<void>(
+      CupertinoPageRoute<void>(
         builder: (context) => BnSettingsScaffold(
           title: part.title,
           caption: part.caption,
@@ -405,17 +406,6 @@ class _GeneralSettings extends StatelessWidget {
               subtitle: t.settings.prefDescriptions.hyperlegibleFont,
               pref: stows.hyperlegibleFont,
             ),
-            BnPrefSwitchRow(
-              title: 'Quick notes board on Home',
-              subtitle: 'Show the board beside your notebooks on the desk.',
-              pref: stows.homeShowBoard,
-            ),
-            BnPrefSwitchRow(
-              title: 'Separate folders and notebooks',
-              subtitle:
-                  'Off: folders and notebooks share one grid, folders first.',
-              pref: stows.homeSeparateFolders,
-            ),
           ],
         ),
         BnSettingsGroup(
@@ -461,7 +451,7 @@ class _GeneralSettings extends StatelessWidget {
                     : localeNames[locale] ?? locale,
                 chevron: true,
                 onTap: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
+                  CupertinoPageRoute<void>(
                     builder: (context) => const _LanguagePage(),
                   ),
                 ),
@@ -527,19 +517,6 @@ class _LanguagePage extends StatelessWidget {
 class _WritingSettings extends StatelessWidget {
   const new();
 
-  /// What the gestures on a page do, for the help list.
-  static const _gestures = [
-    ('Two-finger tap', 'Undo (tap again to undo more)'),
-    ('Three-finger tap', 'Redo'),
-    ('Two fingers', 'Pinch to zoom, drag to scroll'),
-    ('Hold the pen still', 'Add a link or comment, or paste'),
-    ('Hold on a picture, note or shape', 'Select it with the lasso'),
-    ('Double-tap a sticky note', 'Type on it'),
-    ('Hold the pen on a loop', 'Lasso what it goes round'),
-    ('Draw and hold', 'Turn the line into a clean shape (when on)'),
-    ('Scribble over ink', 'Erase it (when on, in the pen options)'),
-  ];
-
   @override
   Widget build(BuildContext context) {
     final labels = t.settings.prefLabels;
@@ -560,31 +537,6 @@ class _WritingSettings extends StatelessWidget {
               title: labels.hideFingerDrawingToggle,
               pref: stows.hideFingerDrawingToggle,
             ),
-            BnPrefSwitchRow(
-              title: 'Allow one-finger panning',
-              subtitle:
-                  'When a stylus writes, one finger scrolls. Off, it takes two',
-              pref: stows.allowOneFingerPan,
-            ),
-            BnPrefSwitchRow(
-              title: 'Predict pen movement',
-              subtitle: 'A faint line runs just ahead of the pen as you write',
-              pref: stows.predictPen,
-            ),
-            BnPrefSwitchRow(
-              title: 'Hold a loop to lasso',
-              subtitle:
-                  'Circle ink with the pen, then hold the pen on the loop to '
-                  'select it',
-              pref: stows.holdLoopToLasso,
-            ),
-          ],
-        ),
-        BnSettingsGroup(
-          label: 'Gestures',
-          children: [
-            for (final (title, subtitle) in _gestures)
-              BnSettingsRow(title: title, subtitle: subtitle),
           ],
         ),
         const PressureCurveSettings(),
@@ -884,7 +836,7 @@ class _AboutSettings extends StatelessWidget {
       children: [
         BnSettingsRow(
           title: 'BadNotes',
-          subtitle: 'Version and privacy policy',
+          subtitle: 'Version, license and privacy policy',
           value: AppInfo.info,
           chevron: true,
           onTap: () => AppInfo.show(context),

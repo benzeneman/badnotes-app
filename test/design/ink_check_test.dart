@@ -3,7 +3,6 @@ library;
 
 import 'dart:io';
 import 'dart:math';
-import 'dart:ui' as ui;
 
 import 'package:badnotes/components/canvas/image/editor_image.dart';
 import 'package:badnotes/components/canvas/inner_canvas.dart';
@@ -12,8 +11,6 @@ import 'package:badnotes/components/editor/text_box_overlay.dart';
 import 'package:badnotes/components/editor_ui/color_panel.dart';
 import 'package:badnotes/components/editor_ui/text_format_bar.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
-import 'package:badnotes/data/editor/editor_core_info.dart';
-import 'package:badnotes/data/editor/editor_exporter.dart';
 import 'package:badnotes/data/editor/page.dart';
 import 'package:badnotes/data/file_manager/file_manager.dart';
 import 'package:badnotes/data/flavor_config.dart';
@@ -445,70 +442,6 @@ void main() {
         }
       },
     );
-  });
-
-  // A thumbnail was taken before the PDF page had drawn itself: the Home
-  // card showed the ink on a blank white page.
-  testWidgets('a thumbnail shows its PDF page', timeout: long, (tester) async {
-    Pdfrx.pdfiumModulePath ??= Platform.environment['PDFIUM_PATH'];
-    // no PDFium here (it's downloaded by design-shots.yml)
-    if (Pdfrx.pdfiumModulePath == null) return;
-    final file = File('${docs.path}/red.pdf');
-    final document = pw.Document()
-      ..addPage(
-        pw.Page(
-          pageFormat: pdf.PdfPageFormat.a4,
-          build: (context) => pw.FullPage(
-            ignoreMargins: true,
-            child: pw.Container(color: pdf.PdfColors.red),
-          ),
-        ),
-      );
-    await tester.runAsync(() async => file.writeAsBytes(await document.save()));
-
-    final note = EditorCoreInfo(filePath: '/PDF thumbnail');
-    const a4 = Size(595, 842);
-    const size = Size(
-      EditorPage.defaultWidth,
-      EditorPage.defaultWidth * 842 / 595,
-    );
-    note.pages.add(
-      EditorPage(
-        size: size,
-        backgroundImage: PdfEditorImage(
-          id: 0,
-          assetCache: note.assetCache,
-          pdfBytes: null,
-          pdfFile: file,
-          pdfPage: 0,
-          pageIndex: 0,
-          pageSize: size,
-          naturalSize: a4,
-          onMoveImage: null,
-          onDeleteImage: null,
-          onMiscChange: null,
-        ),
-      ),
-    );
-
-    final (pixels, width, height) = (await tester.runAsync(() async {
-      final shot = await EditorExporter.screenshotPage(
-        coreInfo: note,
-        pageIndex: 0,
-        rasterizeAllStrokes: true,
-        targetSize: Size(360, 360 * size.height / size.width),
-        pixelRatio: 1,
-      );
-      final bytes = await shot.toByteData(format: ui.ImageByteFormat.rawRgba);
-      final result = (bytes!, shot.width, shot.height);
-      shot.dispose();
-      return result;
-    }))!;
-    final at = ((height ~/ 2) * width + width ~/ 2) * 4;
-    // red, not white
-    expect(pixels.getUint8(at), greaterThan(200));
-    expect(pixels.getUint8(at + 1), lessThan(80));
-    await tester.runAsync(() async => note.dispose());
   });
 }
 

@@ -762,24 +762,15 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
   DateTime? _zoomEnded;
   var _afterZoom = false;
 
-  /// Set when a finger landed or lifted while others stayed down: Flutter's
-  /// scale gesture ends then and starts again with the next move, but it's
-  /// the same touch going on. See [_onScaleEnd].
-  var _fingersChanged = false;
-
   // Handle the start of a gesture. All of pan, scale, and rotate are handled
   // with GestureDetector's scale gesture.
   void _onScaleStart(ScaleStartDetails details) {
-    final continuing = _fingersChanged;
-    _fingersChanged = false;
     final ended = _zoomEnded;
     _afterZoom =
         ended != null &&
         DateTime.now().difference(ended) < const Duration(milliseconds: 150);
-    if (!continuing) {
-      _zooming = false;
-      InteractiveCanvasViewer.pinching = false;
-    }
+    _zooming = false;
+    InteractiveCanvasViewer.pinching = false;
     _leftoverFrom = _afterZoom && details.pointerCount == 1
         ? details.localFocalPoint
         : null;
@@ -827,12 +818,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
       details.localFocalPoint,
     );
 
-    if (!isCurrentGestureADrawGesture &&
-        widget.scaleEnabled &&
-        details.pointerCount >= 2) {
-      // two fingers zoom from their first move, see below
-      _gestureType = _GestureType.scale;
-    } else if (_gestureType == _GestureType.pan) {
+    if (_gestureType == _GestureType.pan) {
       // When a gesture first starts, it sometimes has no change in scale and
       // rotation despite being a two-finger gesture. Here the gesture is
       // allowed to be reinterpreted as its correct type after originally
@@ -853,30 +839,38 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         // previous call to _onScaleUpdate.
         final double desiredScale = _scaleStart! * details.scale;
         final double scaleChange = desiredScale / scale;
-        // Two fingers zoom around themselves from their first move: the
-        // point of the page that was under them stays under them, exactly.
-        // The scale and the move are made in one matrix, set once, so
-        // nothing listening can shift it in between. The zoom used to be held
-        // back for the first 12%, scaled about the page's corner and moved
-        // back along one axis meanwhile: the page slid, then jumped as the
-        // zoom began. Neither axis is locked while zooming.
-        InteractiveCanvasViewer.pinching = true;
-        _currentAxis = null;
-        final scaled = _matrixScale(_transformer.value, scaleChange);
-        final focalPointSceneScaled = MatrixUtils.transformPoint(
-          Matrix4.inverted(scaled),
-          details.localFocalPoint,
-        );
-        final move = focalPointSceneScaled - _referenceFocalPoint!;
+        // Two fingers barely changing their distance are scrolling, not
+        // zooming. They're the only way to scroll while drawing with a finger,
+        // so they have to be able to pull past the end too.
         if (!_zooming && (details.scale - 1).abs() < 0.12) {
-          // Barely changing their distance, they're scrolling as well: the
-          // only way to scroll while drawing with a finger, so they can pull
-          // past the end too.
-          _translateWithOverscroll(move, from: scaled);
+          _transformer.value = _matrixScale(_transformer.value, scaleChange);
+          final Offset focalPointSceneScaled = _transformer.toScene(
+            details.localFocalPoint,
+          );
+          _currentAxis ??= _getPanAxis(
+            _referenceFocalPoint!,
+            focalPointSceneScaled,
+          );
+          _translateWithOverscroll(
+            focalPointSceneScaled - _referenceFocalPoint!,
+          );
           _referenceFocalPoint = _transformer.toScene(details.localFocalPoint);
         } else {
+          // Zooming: the point of the page that was under the fingers stays
+          // under them, exactly. The scale and the move are made in one
+          // matrix, set once, so nothing listening can shift it in between.
           _zooming = true;
-          _transformer.value = _matrixTranslate(scaled, move);
+          InteractiveCanvasViewer.pinching = true;
+          _currentAxis = null;
+          final scaled = _matrixScale(_transformer.value, scaleChange);
+          final focalPointSceneScaled = MatrixUtils.transformPoint(
+            Matrix4.inverted(scaled),
+            details.localFocalPoint,
+          );
+          _transformer.value = _matrixTranslate(
+            scaled,
+            focalPointSceneScaled - _referenceFocalPoint!,
+          );
         }
         InteractiveCanvasViewer.lastZoomFocalPoint = details.localFocalPoint;
 
@@ -922,19 +916,15 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
       (widget.bottomOverscroll?.value ?? 0) > 0 ||
       (widget.topOverscroll?.value ?? 0) > 0;
 
-  /// Moves the content, transformed by [from] (the current transform if
-  /// not given), by [translationChange] (scene coordinates). What the end
-  /// boundary stops becomes [InteractiveCanvasViewer.bottomOverscroll].
-  void _translateWithOverscroll(Offset translationChange, {Matrix4? from}) {
-    final base = from ?? _transformer.value;
-    final double scale = base.getMaxScaleOnAxis();
-    // pages scroll sideways when the content is wider than the viewport;
-    // no axis yet (two fingers): either way
+  /// Moves the content by [translationChange] (scene coordinates). What the
+  /// end boundary stops becomes [InteractiveCanvasViewer.bottomOverscroll].
+  void _translateWithOverscroll(Offset translationChange) {
+    final double scale = _transformer.value.getMaxScaleOnAxis();
+    // pages scroll sideways when the content is wider than the viewport
     final sideways = widget.unboundedWidth;
     final onAxis = sideways
-        ? (_currentAxis ?? Axis.horizontal) == Axis.horizontal
-        : widget.panAxis == PanAxis.free ||
-              (_currentAxis ?? Axis.vertical) == Axis.vertical;
+        ? _currentAxis == Axis.horizontal
+        : widget.panAxis == PanAxis.free || _currentAxis == Axis.vertical;
     final overscroll = onAxis ? widget.bottomOverscroll : null;
     final startOverscroll = onAxis ? widget.topOverscroll : null;
     double along(Offset offset) => sideways ? offset.dx : offset.dy;
@@ -960,8 +950,11 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
           ? Offset(used / scale, 0)
           : Offset(0, used / scale);
     }
-    final double before = along(_getMatrixTranslation(base));
-    _transformer.value = _matrixTranslate(base, translationChange);
+    final double before = along(_getMatrixTranslation(_transformer.value));
+    _transformer.value = _matrixTranslate(
+      _transformer.value,
+      translationChange,
+    );
     if (overscroll != null && along(translationChange) < 0) {
       // whatever the end boundary swallowed becomes overscroll
       final moved = along(_getMatrixTranslation(_transformer.value)) - before;
@@ -979,25 +972,10 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
   // Handle the end of a gesture of _GestureType. All of pan, scale, and rotate
   // are handled with GestureDetector's scale gesture.
   void _onScaleEnd(ScaleEndDetails details) {
-    _leftoverFrom = null;
-    if (_zooming) _zoomEnded = DateTime.now();
-    if (details.pointerCount >= 2 && !isCurrentGestureADrawGesture) {
-      // A finger landed (or a third lifted), two or more still down: the
-      // same pinch goes on, so nothing ends. Ended here, the second finger
-      // landing moved the page into view, snapped the zoom to 100% and built
-      // every page again right as the zoom began. Down to one finger, the
-      // zoom is over and ends as before. Once all the fingers are up,
-      // [_onLastPointerUp] ends it, also if none moved again.
-      _fingersChanged = true;
-      _scaleStart = null;
-      _rotationStart = null;
-      _referenceFocalPoint = null;
-      _currentAxis = null;
-      return;
-    }
-    _fingersChanged = false;
     InteractiveCanvasViewer.pinching = false;
     InteractiveCanvasViewer.fingersDown = false;
+    _leftoverFrom = null;
+    if (_zooming) _zoomEnded = DateTime.now();
     widget.onInteractionEnd?.call(details);
 
     if (isCurrentGestureADrawGesture) {
@@ -1175,13 +1153,6 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
     );
   }
 
-  /// All the fingers are up. After a finger landed or lifted mid-gesture
-  /// ([_fingersChanged]), Flutter's gesture doesn't end again if none of
-  /// those left moved: it's ended here.
-  void _onLastPointerUp() {
-    if (_fingersChanged) _onScaleEnd(ScaleEndDetails());
-  }
-
   void _handleTransformation() {
     // A change to the TransformationController's value is a change to the
     // state.
@@ -1273,11 +1244,12 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
       child: RawGestureDetector(
         behavior: HitTestBehavior.opaque, // Necessary when panning off screen.
         gestures: {
-          _ScaleRecognizer:
-              GestureRecognizerFactoryWithHandlers<_ScaleRecognizer>(
-                () => _ScaleRecognizer(debugOwner: this),
+          PalmRejectingScaleGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<
+                PalmRejectingScaleGestureRecognizer
+              >(
+                () => PalmRejectingScaleGestureRecognizer(debugOwner: this),
                 (instance) => instance
-                  ..onLastPointerUp = _onLastPointerUp
                   ..onStart = _onScaleStart
                   ..onUpdate = _onScaleUpdate
                   ..onEnd = _onScaleEnd
@@ -1293,19 +1265,6 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         child: child,
       ),
     );
-  }
-}
-
-/// The scale gesture, telling when its last pointer is up.
-class _ScaleRecognizer extends PalmRejectingScaleGestureRecognizer {
-  new({super.debugOwner});
-
-  VoidCallback? onLastPointerUp;
-
-  @override
-  void didStopTrackingLastPointer(int pointer) {
-    super.didStopTrackingLastPointer(pointer);
-    onLastPointerUp?.call();
   }
 }
 
@@ -1332,14 +1291,10 @@ class _InteractiveCanvasViewerBuilt extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Only the transform changes on a frame of a scroll or zoom: what's in
-    // it is drawn once, not again on every frame.
     Widget child = Transform(
       transform: matrix,
       alignment: alignment,
-      child: RepaintBoundary(
-        child: KeyedSubtree(key: childKey, child: this.child),
-      ),
+      child: KeyedSubtree(key: childKey, child: this.child),
     );
 
     if (!constrained) {

@@ -53,48 +53,6 @@ void main() {
         expect(page.strokes, hasLength(0));
       });
     }
-
-    // Android puts the pen's side button in [PointerEvent.buttons] as either
-    // stylus button, next to the contact bit while the pen is down.
-    for (final button in [kPrimaryStylusButton, kSecondaryStylusButton]) {
-      testWidgets('Side button $button held at touch-down erases', (
-        tester,
-      ) async {
-        stows.stylusButtonTool.value = 0;
-        final editorState = await tester._pumpEditor();
-        await tester.pump();
-        final page = editorState.coreInfo.pages.first;
-        await tester._stylusDrag(editorState, false);
-        expect(page.strokes, hasLength(1));
-        final penBefore = editorState.currentTool;
-        await tester._stylusDrag(
-          editorState,
-          false,
-          buttons: kPrimaryButton | button,
-        );
-        expect(page.strokes, isEmpty);
-        expect(editorState.currentTool, penBefore);
-      });
-
-      testWidgets('Side button $button set to highlighter highlights', (
-        tester,
-      ) async {
-        stows.stylusButtonTool.value = 2;
-        addTearDown(() => stows.stylusButtonTool.value = 0);
-        final editorState = await tester._pumpEditor();
-        await tester.pump();
-        final page = editorState.coreInfo.pages.first;
-        final penBefore = editorState.currentTool;
-        await tester._stylusDrag(
-          editorState,
-          false,
-          buttons: kPrimaryButton | button,
-        );
-        expect(page.strokes, hasLength(1));
-        expect(page.strokes.single.toolId == .highlighter, isTrue);
-        expect(editorState.currentTool, penBefore);
-      });
-    }
   });
 }
 

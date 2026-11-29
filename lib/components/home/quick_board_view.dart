@@ -83,17 +83,15 @@ class QuickNotesCard extends HookWidget {
     );
 
     if (strip) {
-      // phones: smaller notes, and no empty box when nothing is pinned
-      final phone = HomeChrome.isPhone(context);
       return BnCard(
-        padding: EdgeInsets.all(phone ? 12 : 16),
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             header,
-            SizedBox(height: phone ? 10 : 12),
+            const SizedBox(height: 12),
             SizedBox(
-              height: phone ? (items.isEmpty ? 36 : 104) : 120,
+              height: 120,
               child: items.isEmpty
                   ? Center(child: empty)
                   : ListView.separated(
@@ -101,7 +99,7 @@ class QuickNotesCard extends HookWidget {
                       itemCount: items.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 10),
                       itemBuilder: (context, i) => SizedBox(
-                        width: phone ? 130 : 150,
+                        width: 150,
                         child: _BoardTile(item: items[i], index: i),
                       ),
                     ),

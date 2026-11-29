@@ -196,10 +196,10 @@ class ShapePen extends Pen {
   }
 
   @override
-  void onDragUpdate(Offset position, double? pressure, {Duration? time}) {
+  void onDragUpdate(Offset position, double? pressure) {
     final stroke = Pen.currentStroke;
     if (kind == .auto || stroke == null || stroke.isEmpty) {
-      super.onDragUpdate(position, pressure, time: time);
+      super.onDragUpdate(position, pressure);
       return;
     }
     stroke.replacePoints(

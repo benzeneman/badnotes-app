@@ -35,8 +35,7 @@ class BnHomeDock extends StatelessWidget {
   final String newLabel;
   final VoidCallback onNew;
 
-  /// Icons only, except the first tab and "New" (portrait); on a phone
-  /// (under 600 dp) every tab is an icon.
+  /// Icons only, except the first tab and "New" (portrait, phones).
   final bool compact;
 
   /// For anchoring the "New" menu.
@@ -45,7 +44,6 @@ class BnHomeDock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = BadNotesColors.of(context);
-    final phone = MediaQuery.sizeOf(context).width < 600;
     return RepaintBoundary(
       child: Container(
         padding: const EdgeInsets.all(6),
@@ -63,7 +61,7 @@ class BnHomeDock extends StatelessWidget {
               _DockButton(
                 label: tabs[i].label,
                 icon: tabs[i].icon,
-                showLabel: !compact || (i == 0 && !phone),
+                showLabel: !compact || i == 0,
                 selected: i == selected,
                 onTap: () => onSelect(i),
               ),

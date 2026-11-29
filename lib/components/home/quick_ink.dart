@@ -77,19 +77,6 @@ class BoardStroke {
     return path;
   }
 
-  /// Whether this line never goes further than half its width from where
-  /// it started: a tap, drawn as a dot.
-  @visibleForTesting
-  bool get isDot {
-    final p = points;
-    for (int i = 3; i < p.length; i += 3) {
-      if ((Offset(p[i], p[i + 1]) - Offset(p[0], p[1])).distance > size / 2) {
-        return false;
-      }
-    }
-    return true;
-  }
-
   Path _makePath(double width) {
     final p = points;
     if (tool == QuickTool.highlighter) {
@@ -100,16 +87,6 @@ class BoardStroke {
       if (p.length == 3) path.lineTo(p[0] * width + 0.1, p[1] * width);
       return path;
     }
-    // a tap: perfect_freehand makes a speck (or nothing) of a line this
-    // short, so it's a round dot of the pen's width, as in the editor
-    if (isDot) {
-      return Path()..addOval(
-        Rect.fromCircle(
-          center: Offset(p[0] * width, p[1] * width),
-          radius: size * width / 2,
-        ),
-      );
-    }
     final outline = getStroke(
       [
         for (int i = 0; i < p.length; i += 3)
@@ -119,9 +96,7 @@ class BoardStroke {
         size: size * width,
         thinning: tool == QuickTool.fountain ? 0.6 : 0.1,
         smoothing: 0.5,
-        // as the editor's pens: the line's end stays on the pen. With 0.4
-        // it trailed behind the pen, which felt like lag
-        streamline: 0,
+        streamline: 0.4,
         simulatePressure: false,
         isComplete: true,
       ),
@@ -323,9 +298,7 @@ class _QuickInkPadState extends State<QuickInkPad> {
           RepaintBoundary(
             child: CustomPaint(painter: BoardInkPainter(widget.ink)),
           ),
-          // its own layer: each move repaints only the live line, not the
-          // note card under it (shadow, text field)
-          RepaintBoundary(child: CustomPaint(painter: _LivePainter(_live))),
+          CustomPaint(painter: _LivePainter(_live)),
         ],
       );
       if (!_writing) return IgnorePointer(child: paint);

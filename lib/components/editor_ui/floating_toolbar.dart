@@ -11,12 +11,14 @@ enum ToolbarEdge { top, left, right, bottom }
 
 /// The rounded bar of the tool in use, floating over the page.
 ///
-/// Hold it anywhere (or by its dots) and it shrinks into a round pen under
-/// the finger, showing [liftedIcon]: small, so it follows without lag (the
-/// whole bar, its big shadow painted again each frame, was too slow for a
-/// 90 Hz screen). Near an edge a thin line shows where it will sit. Let go,
-/// it glides there and opens up into the bar, laid out for that edge, at
-/// the place along it where it was dropped. Remembers where.
+/// Hold it anywhere and it lifts off as a round pen that follows the finger.
+/// Near an edge (most of the way to a side) it opens up into the bar again,
+/// laid out for that edge. Let go, it glides to that edge,
+/// or the nearest one, at the place along it where it was dropped, turning
+/// upright at the sides. Remembers where.
+///
+/// Moving it only lays it out again: its buttons aren't rebuilt on each
+/// frame of the drag, so it doesn't stutter.
 ///
 /// Fills its parent, which should be the area over the page: put it in a
 /// [Stack] with `Positioned.fill`.
@@ -26,12 +28,7 @@ class FloatingToolbar extends StatefulWidget {
     required this.builder,
     this.defaultEdge = ToolbarEdge.top,
     this.framed = true,
-    this.liftedIcon,
   });
-
-  /// 24×24 path data of the tool in use, shown on the round pen while the
-  /// bar is moved; the pen's own when null.
-  final String? liftedIcon;
 
   /// Builds the bar's contents along [axis].
   final Widget Function(BuildContext context, Axis axis) builder;
@@ -54,12 +51,12 @@ class FloatingToolbar extends StatefulWidget {
     if (state == null) return const SizedBox.shrink();
     return Semantics(
       label: 'Move the toolbar',
-      // only lifts it: the moves and the letting go are followed by the
-      // whole toolbar ([_FloatingToolbarState.build]), as these dots go
-      // away while the bar is a round pen
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onPanStart: (d) => state._lift(d.globalPosition),
+        onPanStart: state == null ? null : (d) => state._lift(d.globalPosition),
+        onPanUpdate: state == null ? null : (d) => state._move(d.globalPosition),
+        onPanEnd: state == null ? null : (_) => state._drop(),
+        onPanCancel: state?._drop,
         child: MouseRegion(
           cursor: SystemMouseCursors.grab,
           child: BnDragHandle(vertical: vertical),
@@ -67,40 +64,6 @@ class FloatingToolbar extends StatefulWidget {
       ),
     );
   }
-
-  /// Whether the top edge means the tools go into the editor's header
-  /// (a wide tablet) instead of floating there: dropped at the top, the pen
-  /// glides up first, and the header's tools take over once it's there.
-  static bool Function()? topIsHeader;
-
-  /// The middle of the header's tools place (global), for the pen to glide
-  /// up into when dropped at the top ([topIsHeader]).
-  static Offset? Function()? headerCenter;
-
-  /// Where the round pen was let go after being dragged out of the header
-  /// (global): the bar next built glides from there and opens up, instead
-  /// of being at its edge at once. Taken by the next bar built.
-  static Offset? arriveAt;
-
-  /// The round pen with [icon] (24×24 path data) on it, as the bar looks
-  /// while it's moved; also dragged out of the header.
-  static Widget pen(BuildContext context, String? icon) => Material(
-    key: const ValueKey('toolbar-lifted'),
-    color: EditorUi.of(context).bar,
-    elevation: 3,
-    shadowColor: Colors.black45,
-    shape: const CircleBorder(),
-    child: SizedBox.square(
-      dimension: 56,
-      child: Center(
-        child: BnPathIcon(
-          icon ?? BnToolIcons.pen,
-          size: 24,
-          color: EditorUi.accent,
-        ),
-      ),
-    ),
-  );
 
   static ToolbarEdge get savedEdge => switch (stows.floatingToolbarEdge.value) {
     0 => ToolbarEdge.top,
@@ -119,7 +82,7 @@ class _FloatingToolbarState extends State<FloatingToolbar>
   /// Where the bar's middle is while it's held, in this widget.
   final _held = ValueNotifier<Offset?>(null);
 
-  /// The edge the held pen would drop the bar at, shown as a line there.
+  /// The edge the held pen would drop the bar at, shown as a ghost there.
   /// Only this changes while it's dragged: the bar isn't built again until
   /// it's let go, so the drag stays smooth.
   final _near = ValueNotifier<ToolbarEdge?>(null);
@@ -133,61 +96,16 @@ class _FloatingToolbarState extends State<FloatingToolbar>
   /// From the drop to its place at an edge, on a spring.
   late final _glide = AnimationController.unbounded(vsync: this)
     ..addStatusListener((status) {
-      if (status != AnimationStatus.completed) return;
-      _from = null;
-      if (_toHeader) {
-        // there: the header's tools take over (this bar goes away)
-        _toHeader = false;
-        _landAt = null;
-        stows.floatingToolbarAlong.value = 0.5;
-        stows.floatingToolbarEdge.value = ToolbarEdge.top.index;
-      }
+      if (status == AnimationStatus.completed) _from = null;
     });
 
-  /// Gliding up to the header as the pen, see [FloatingToolbar.topIsHeader].
-  var _toHeader = false;
-
-  /// Where in this widget the pen lands in the header, while [_toHeader].
-  Offset? _landAt;
-
-  /// Where the pen was picked up, until it has moved [_showAfterPx] away:
-  /// no line shows till then. Lifted off the header, the finger is still at
-  /// the top, and the line showed at once, went and came back.
-  Offset? _liftAt;
-  static const _showAfterPx = 40.0;
-
-  @override
-  void initState() {
-    super.initState();
-    final arrive = FloatingToolbar.arriveAt;
-    FloatingToolbar.arriveAt = null;
-    if (arrive == null) return;
-    // brought out of the header: the pen where it was let go, then it
-    // glides to its edge and opens up
-    _held.value = arrive;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final box = context.findRenderObject() as RenderBox?;
-      if (!mounted || box == null) return;
-      _held.value = box.globalToLocal(arrive);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _held.value == null) return;
-        _from = _held.value;
-        _held.value = null;
-        setState(() {});
-        _glide.value = 0;
-        _glide.animateWith(SpringSimulation(_spring, 0, 1, 0));
-      });
-    });
-  }
-
-  /// About 300 ms, without going past and back.
   static final _spring = SpringDescription.withDampingRatio(
     mass: 1,
-    stiffness: 300,
-    ratio: 1,
+    stiffness: 420,
+    ratio: 0.82,
   );
 
-  /// Where the round pen's middle was when it was let go, to glide from.
+  /// The bar's top left when it was let go, to glide from.
   Offset? _from;
 
   /// Where along its edge the bar's middle is, from 0 to 1.
@@ -221,13 +139,10 @@ class _FloatingToolbarState extends State<FloatingToolbar>
     HapticFeedback.mediumImpact();
     _glide.stop();
     _from = null;
-    _toHeader = false;
-    _landAt = null;
     _barSize = _last.size;
     // the pen is under the finger from the start: nothing jumps later
     _held.value = box.globalToLocal(global);
-    _liftAt = _held.value;
-    _near.value = null;
+    _near.value = _edgeNear(_held.value!);
     setState(() {}); // shows it lifted
   }
 
@@ -236,10 +151,6 @@ class _FloatingToolbarState extends State<FloatingToolbar>
     if (box == null || _held.value == null) return;
     final at = box.globalToLocal(global);
     _held.value = at;
-    if (_liftAt case final from? when (at - from).distance < _showAfterPx) {
-      return;
-    }
-    _liftAt = null;
     final near = _edgeNear(at);
     if (near != _near.value) {
       if (near != null) HapticFeedback.selectionClick();
@@ -301,30 +212,19 @@ class _FloatingToolbarState extends State<FloatingToolbar>
           ? at.dx / area.width
           : at.dy / area.height,
     );
-    _from = at;
+    _from = at - _last.size.center(Offset.zero);
     _held.value = null;
     _near.value = null;
-    if (edge == ToolbarEdge.top &&
-        _edge != ToolbarEdge.top &&
-        (FloatingToolbar.topIsHeader?.call() ?? false)) {
-      // up into the header: as the pen first, see [_glide]
-      _toHeader = true;
-      final box = context.findRenderObject() as RenderBox?;
-      final center = FloatingToolbar.headerCenter?.call();
-      _landAt = box == null || center == null ? null : box.globalToLocal(center);
-    } else {
-      stows.floatingToolbarEdge.value = edge.index;
-      stows.floatingToolbarAlong.value = along.clamp(0.0, 1.0);
-    }
+    stows.floatingToolbarEdge.value = edge.index;
+    stows.floatingToolbarAlong.value = along.clamp(0.0, 1.0);
     HapticFeedback.selectionClick();
     setState(() {});
     _glide.value = 0;
     _glide.animateWith(SpringSimulation(_spring, 0, 1, 0));
   }
 
-  /// Where the bar will land at [edge], as a thin glowing line along that
-  /// edge (a big outline of the bar there was too much): the pen's at [at],
-  /// so the place follows it along the edge.
+  /// Where the bar will land at [edge], as a soft outline: the pen's at
+  /// [at], so the place follows it along the edge.
   Widget _ghost(BuildContext context, ToolbarEdge edge, Offset at) {
     final side = edge == ToolbarEdge.left || edge == ToolbarEdge.right;
     // the bar runs the other way at the sides
@@ -334,42 +234,32 @@ class _FloatingToolbarState extends State<FloatingToolbar>
       size.width.clamp(56.0, _area.width - 16),
       size.height.clamp(48.0, _area.height - 16),
     );
-    const margin = 8.0, thick = 4.0, inset = 2.0;
+    const margin = 8.0;
     final left = switch (edge) {
-      ToolbarEdge.left => inset,
-      ToolbarEdge.right => _area.width - thick - inset,
+      ToolbarEdge.left => margin,
+      ToolbarEdge.right => _area.width - size.width - margin,
       _ => (at.dx - size.width / 2).clamp(margin, _area.width - size.width - margin),
     };
     final top = switch (edge) {
-      ToolbarEdge.top => inset,
-      ToolbarEdge.bottom => _area.height - thick - inset,
+      ToolbarEdge.top => margin,
+      ToolbarEdge.bottom => _area.height - size.height - margin,
       _ => (at.dy - size.height / 2).clamp(margin, _area.height - size.height - margin),
     };
-    // follows the pen along the edge as it is; at another edge it fades in
-    // there instead of sliding over from the last one
     return Positioned(
-      key: ValueKey(edge),
       left: left,
       top: top,
-      width: side ? thick : size.width,
-      height: side ? size.height : thick,
+      width: size.width,
+      height: size.height,
       child: IgnorePointer(
         key: const ValueKey('toolbar-ghost'),
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0, end: 1),
-          duration: BnMotion.fast,
-          builder: (context, t, child) => Opacity(opacity: t, child: child),
-          child: DecoratedBox(
+        child: DecoratedBox(
           decoration: BoxDecoration(
-            color: EditorUi.accent,
-            borderRadius: BorderRadius.circular(thick),
-            boxShadow: [
-              BoxShadow(
-                color: EditorUi.accent.withValues(alpha: 0.5),
-                blurRadius: 10,
-              ),
-            ],
-          ),
+            color: EditorUi.accent.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(EditorUi.barRadius),
+            border: Border.all(
+              color: EditorUi.accent.withValues(alpha: 0.55),
+              width: 1.5,
+            ),
           ),
         ),
       ),
@@ -380,7 +270,7 @@ class _FloatingToolbarState extends State<FloatingToolbar>
   Widget build(BuildContext context) {
     final ui = EditorUi.of(context);
     final lifted = _held.value != null;
-    final edge = _toHeader ? ToolbarEdge.top : _edge;
+    final edge = _edge;
     final axis = edge == ToolbarEdge.left || edge == ToolbarEdge.right
         ? Axis.vertical
         : Axis.horizontal;
@@ -408,19 +298,17 @@ class _FloatingToolbarState extends State<FloatingToolbar>
                   ),
             },
             child: AnimatedSwitcher(
-              // the bar shrinks into the pen, and on landing opens out of
-              // it; no overshoot: a bounce here looked like the bar shaking
-              duration: const Duration(milliseconds: 220),
-              reverseDuration: const Duration(milliseconds: 120),
+              // no overshoot: a bounce here looked like the bar shaking
+              duration: const Duration(milliseconds: 150),
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeIn,
               transitionBuilder: (child, animation) => ScaleTransition(
-                scale: Tween(begin: 0.7, end: 1.0).animate(animation),
+                scale: animation,
                 child: FadeTransition(opacity: animation, child: child),
               ),
-              child: lifted || _toHeader
-                  ? FloatingToolbar.pen(context, widget.liftedIcon)
-                  : !widget.framed
+              // held, the whole bar follows the finger on its own layer:
+              // nothing is built again until it's let go (design 10)
+              child: !widget.framed
                   ? ConstrainedBox(
                       key: ValueKey(axis),
                       constraints: BoxConstraints(
@@ -434,34 +322,27 @@ class _FloatingToolbarState extends State<FloatingToolbar>
                         child: widget.builder(context, axis),
                       ),
                     )
-                  // lifted, it grows a little; a growing shadow (its
-                  // elevation) was blurred again on every frame
-                  : AnimatedScale(
+                  : Material(
                       key: ValueKey(axis),
-                      scale: lifted ? 1.04 : 1,
-                      duration: BnMotion.fast,
-                      curve: BnMotion.curve,
-                      child: Material(
-                        color: ui.bar,
-                        elevation: 4,
-                        shadowColor: Colors.black45,
-                        borderRadius: BorderRadius.circular(EditorUi.barRadius),
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: ConstrainedBox(
-                            constraints: BoxConstraints(
-                              // at the top, clear of the undo pill at the right
-                              maxWidth:
-                                  _area.width -
-                                  (edge == ToolbarEdge.top
-                                      ? _BarLayout.pillRoom + 24
-                                      : 24),
-                              maxHeight: _area.height - 16,
-                            ),
-                            child: SingleChildScrollView(
-                              scrollDirection: axis,
-                              child: widget.builder(context, axis),
-                            ),
+                      color: ui.bar,
+                      elevation: lifted ? 12 : 4,
+                      shadowColor: Colors.black45,
+                      borderRadius: BorderRadius.circular(EditorUi.barRadius),
+                      child: Padding(
+                        padding: const EdgeInsets.all(4),
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            // at the top, clear of the undo pill at the right
+                            maxWidth:
+                                _area.width -
+                                (edge == ToolbarEdge.top
+                                    ? _BarLayout.pillRoom + 24
+                                    : 24),
+                            maxHeight: _area.height - 16,
+                          ),
+                          child: SingleChildScrollView(
+                            scrollDirection: axis,
+                            child: widget.builder(context, axis),
                           ),
                         ),
                       ),
@@ -472,8 +353,7 @@ class _FloatingToolbarState extends State<FloatingToolbar>
         final placed = CustomSingleChildLayout(
           delegate: _BarLayout(
             edge: edge,
-            along: _toHeader ? 0.5 : _along,
-            landAt: _toHeader ? _landAt : null,
+            along: _along,
             held: _held,
             glide: _glide,
             from: () => _from,
@@ -481,20 +361,9 @@ class _FloatingToolbarState extends State<FloatingToolbar>
           ),
           child: bar,
         );
-        // the same tree held or not, and the moves followed here, so the
-        // drag that lifted it carries on when the bar becomes the pen
-        // (only touches that began on the bar: the page's go by)
-        return Listener(
-          behavior: HitTestBehavior.deferToChild,
-          onPointerMove: (e) {
-            if (_held.value != null) _move(e.position);
-          },
-          onPointerUp: (_) => _drop(),
-          onPointerCancel: (_) => _drop(),
-          child: Stack(
+        // the same tree held or not, so the drag that lifted it carries on
+        return Stack(
           fit: StackFit.expand,
-          // the pen can glide up past the top into the header
-          clipBehavior: Clip.none,
           children: [
             // where the bar will land, under the pen
             if (lifted)
@@ -514,7 +383,6 @@ class _FloatingToolbarState extends State<FloatingToolbar>
               ),
             KeyedSubtree(key: const ValueKey('bar'), child: placed),
           ],
-          ),
         );
       },
     );
@@ -532,12 +400,7 @@ class _BarLayout extends SingleChildLayoutDelegate {
     required this.glide,
     required this.from,
     required this.laidOut,
-    this.landAt,
   }) : super(relayout: Listenable.merge([held, glide]));
-
-  /// Where the bar's middle lands instead of at its edge: in the header,
-  /// past the top of this area.
-  final Offset? landAt;
 
   final ToolbarEdge edge;
   final double along;
@@ -569,9 +432,7 @@ class _BarLayout extends SingleChildLayoutDelegate {
     if (held.value case final middle?) {
       position = _clamp(middle - child.center(Offset.zero), area, child);
     } else {
-      var target = landAt != null
-          ? landAt! - child.center(Offset.zero)
-          : _clamp(
+      var target = _clamp(
         switch (edge) {
           ToolbarEdge.top => Offset(area.width * along - child.width / 2, 0),
           ToolbarEdge.bottom => Offset(
@@ -587,8 +448,7 @@ class _BarLayout extends SingleChildLayoutDelegate {
         area,
         child,
       );
-      if (landAt == null &&
-          edge == ToolbarEdge.top &&
+      if (edge == ToolbarEdge.top &&
           target.dx + child.width > area.width - pillRoom) {
         target = Offset(
           (area.width - pillRoom - child.width).clamp(_margin, double.infinity),
@@ -596,13 +456,9 @@ class _BarLayout extends SingleChildLayoutDelegate {
         );
       }
       final start = from();
-      // from where the pen was let go, its middle there
+      // the spring can go a little past and come back
       position = start != null
-          ? Offset.lerp(
-              _clamp(start - child.center(Offset.zero), area, child),
-              target,
-              glide.value,
-            )!
+          ? Offset.lerp(_clamp(start, area, child), target, glide.value)!
           : target;
     }
     laidOut(position & child);
@@ -610,6 +466,5 @@ class _BarLayout extends SingleChildLayoutDelegate {
   }
 
   @override
-  bool shouldRelayout(_BarLayout old) =>
-      old.edge != edge || old.along != along || old.landAt != landAt;
+  bool shouldRelayout(_BarLayout old) => old.edge != edge || old.along != along;
 }

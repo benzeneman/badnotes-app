@@ -165,8 +165,7 @@ class const DoneLoginStep({
               ClipRRect(
                 borderRadius: BorderRadius.circular(4),
                 child: LinearProgressIndicator(
-                  // not known yet: an empty bar, not one moving forever
-                  value: quota?.progressIndicatorValue ?? 0,
+                  value: quota?.progressIndicatorValue,
                   minHeight: 8,
                   backgroundColor: colors.sunken,
                   color: colors.accent,

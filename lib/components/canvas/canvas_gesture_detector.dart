@@ -15,7 +15,6 @@ import 'package:badnotes/components/canvas/_ink_cache.dart';
 import 'package:badnotes/components/canvas/finger_taps.dart';
 import 'package:badnotes/components/canvas/interactive_canvas.dart';
 import 'package:badnotes/components/canvas/palm_rejection.dart';
-import 'package:badnotes/components/canvas/zoom_bench.dart';
 import 'package:badnotes/data/editor/page.dart';
 import 'package:badnotes/data/extensions/change_notifier_extensions.dart';
 import 'package:badnotes/data/extensions/matrix4_extensions.dart';
@@ -495,46 +494,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     }
   }
 
-  /// The fingers lifted (or [ZoomBench]'s pinch ended).
-  void _interactionEnded(ScaleEndDetails details) {
-    InkCache.pinchZoom.value = false;
-    widget.onInteractionEnd?.call(details);
-    _releaseOverscroll();
-    _settle();
-    // pick up the new zoom level once, not every frame
-    _builtScale = widget._transformationController.value.approxScale;
-    // Built again for it once the zoom has settled, not on the frame the
-    // fingers lift: every page, its text and pictures built then, as the
-    // settle began, made a hitch.
-    if (!_settling) {
-      if (_pageCache.isNotEmpty) setState(_pageCache.clear);
-    } else {
-      _rebuildWhenSettled = true;
-    }
-  }
-
-  /// The pages are to be built again once [_settle] ends.
-  var _rebuildWhenSettled = false;
-
-  /// A pinch the app plays itself, to measure zoom on the device (lag
-  /// builds only).
-  late final _zoomBench = ZoomBench(
-    controller: widget._transformationController,
-    viewport: () => Size(containerBounds.maxWidth, containerBounds.maxHeight),
-    begin: () {
-      InteractiveCanvasViewer.fingersDown = true;
-      InteractiveCanvasViewer.pinching = true;
-    },
-    end: () {
-      InteractiveCanvasViewer.pinching = false;
-      InteractiveCanvasViewer.fingersDown = false;
-      if (mounted) _interactionEnded(ScaleEndDetails());
-    },
-  );
-
   @override
   void initState() {
-    if (LagRecorder.enabled) _zoomBench.start();
     // placed before listening, so opening at a page isn't "corrected"
     setInitialTransform();
     widget._transformationController.addListener(onTransformChanged);
@@ -611,17 +572,14 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   /// Corrects the transform if it's out of bounds: a page narrower than the
   /// screen is kept in the middle, a wider one can't be scrolled past its
-  /// edges. Also while two fingers zoom: the page went past the screen's edge
-  /// with them and slid back in over 150 ms once they lifted, in steps, as
-  /// the pages were built again and sharpened then (owner's video).
+  /// edges. Not while two fingers zoom: the page follows them then, and is
+  /// moved into view smoothly when they lift ([_settle]).
   void onTransformChanged() {
     InkCache.markMoving();
     final zoom = widget._transformationController.value.approxScale;
     if (zoom != _lastScale) {
       _lastScale = zoom;
       InkCache.markZooming();
-      // the ink is drawn sharp at any zoom until the fingers lift
-      if (InteractiveCanvasViewer.pinching) InkCache.pinchZoom.value = true;
     }
     _sharpenAfterZoom(widget._transformationController.value.approxScale);
     if (widget.board) return;
@@ -630,16 +588,13 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     // mid-pinch: the zoom jumped back to 100%, then to the fingers' zoom on
     // their next move, 100% -> 200% -> 100% -> 250%. The fingers have it.
     _snapZoomTimer?.cancel();
-    if (_settling) return;
+    if (InteractiveCanvasViewer.pinching || _settling) return;
     final scale = widget._transformationController.value.approxScale;
 
     // a zoom that ends up just off 100% goes to exactly 100% a moment later;
     // within 0.001 of it is rounding, not a real difference
     final diffFrom1 = (scale - 1).abs();
-    if (!InteractiveCanvasViewer.pinching &&
-        zoomLockedValue == null &&
-        diffFrom1 < 0.03 &&
-        diffFrom1 > 0.001) {
+    if (zoomLockedValue == null && diffFrom1 < 0.03 && diffFrom1 > 0.001) {
       _snapZoomTimer = Timer(const Duration(milliseconds: 200), () {
         if (!InteractiveCanvasViewer.fingersDown) resetZoom();
       });
@@ -740,10 +695,6 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     run.whenCompleteOrCancel(() {
       _settleAnimation.removeListener(step);
       _settling = false;
-      if (_rebuildWhenSettled && mounted) {
-        _rebuildWhenSettled = false;
-        if (_pageCache.isNotEmpty) setState(_pageCache.clear);
-      }
     });
     run.then((_) {
       if (mounted) onTransformChanged();
@@ -787,18 +738,13 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   void _sharpenAfterZoom(double scale) {
     final built = _builtScale ??= scale;
     if ((scale - built).abs() < 0.001) return;
-    _sharpenTimer?.cancel();
-    // Not while fingers are down: every page built again in the middle of a
-    // pinch (and its PDF drawn again) made it jump. The ink stays sharp
-    // meanwhile ([InkCache.pinchZoom]); the pages are built for the new zoom
-    // once the fingers lift, in onInteractionEnd.
-    if (InteractiveCanvasViewer.fingersDown) return;
     void sharpen() {
       if (!mounted) return;
       _builtScale = widget._transformationController.value.approxScale;
       if (_pageCache.isNotEmpty) setState(_pageCache.clear);
     }
 
+    _sharpenTimer?.cancel();
     if (scale / built > 1.35) return sharpen();
     _sharpenTimer = Timer(const Duration(milliseconds: 140), sharpen);
   }
@@ -866,12 +812,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// Tells [CanvasGestureDetector.onStylusButtonChanged] when the pen's
   /// side button, or its eraser end, changes. Only changes are passed on.
   void _detectStylusButton(PointerEvent event) {
-    // Either side button, as a bit: Android reports the pen's barrel button
-    // as the primary (0x02) or the secondary (0x04) stylus button, and a
-    // pen on the glass adds the contact bit, so `==` missed it.
     final isDown =
-        event.buttons & (kPrimaryStylusButton | kSecondaryStylusButton) != 0 ||
-        event.kind == .invertedStylus;
+        event.buttons == kSecondaryButton || event.kind == .invertedStylus;
     if (stylusButtonWasPressed == isDown) return;
     stylusButtonWasPressed = isDown;
     widget.onStylusButtonChanged(isDown);
@@ -893,10 +835,6 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// (painters, text editor, images) each frame is what made zoom lag.
   /// Cleared when the editor rebuilds and once a gesture ends.
   final _pageCache = <int, Widget>{};
-
-  /// Whether pages a screen away are built too, from the frame after the
-  /// pages first showed.
-  var _readAhead = false;
 
   /// Finger travel needed past the bottom before releasing adds a page.
   static const _pullThreshold = 180.0;
@@ -1062,13 +1000,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                           ? CanvasGestureDetector._boardMinScale
                           : CanvasGestureDetector.kMinScale),
                   maxScale: zoomLockedValue ?? CanvasGestureDetector.kMaxScale,
-                  // with finger drawing off (a stylus writes) one finger
-                  // scrolls unless that's turned off: two always do
-                  panEnabled:
-                      widget.scrollWithFinger ||
-                      (!singleFingerPanLock &&
-                          (stows.allowOneFingerPan.value ||
-                              stows.editorFingerDrawing.value)),
+                  panEnabled: widget.scrollWithFinger || !singleFingerPanLock,
                   // sideways, a page only moves along one direction at a time,
                   // instead of the whole row wobbling with the finger
                   panAxis: !widget.board && (axisAlignedPanLock || horizontal)
@@ -1100,7 +1032,15 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                   topOverscroll: widget.onPullPastFirstPage == null
                       ? null
                       : _topOverscroll,
-                  onInteractionEnd: _interactionEnded,
+                  onInteractionEnd: (details) {
+                    widget.onInteractionEnd?.call(details);
+                    _releaseOverscroll();
+                    _settle();
+                    // pick up the new zoom level once, not every frame
+                    _builtScale =
+                        widget._transformationController.value.approxScale;
+                    if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+                  },
                   onDrawStart: widget.onDrawStart,
                   onDrawUpdate: widget.onDrawUpdate,
                   onDrawEnd: widget.onDrawEnd,
@@ -1119,19 +1059,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                         child: _pageCache[0] ??= widget.pageBuilder(context, 0),
                       );
                     }
-                    // the pages in view come first; those a screen away
-                    // a frame later, so opening doesn't build them all in
-                    // one frame
-                    if (!_readAhead && widget.pages.isNotEmpty) {
-                      WidgetsBinding.instance.addPostFrameCallback((_) {
-                        if (mounted && !_readAhead) {
-                          setState(() => _readAhead = true);
-                        }
-                      });
-                    }
                     return _PagesBuilder(
                       pages: widget.pages,
-                      readAhead: _readAhead,
                       pageBuilder: (context, i) =>
                           _pageCache[i] ??= widget.pageBuilder(context, i),
                       placeholderPageBuilder: widget.placeholderPageBuilder,
@@ -1228,9 +1157,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   @override
   void dispose() {
-    _zoomBench.dispose();
     _sharpenTimer?.cancel();
-    InkCache.pinchZoom.value = false;
     CanvasTransformCache.add(
       widget.filePath,
       widget._transformationController.value,
@@ -1270,7 +1197,6 @@ class _PagesBuilder extends StatelessWidget {
     required this.placeholderPageBuilder,
     required this.boundingBox,
     required this.containerWidth,
-    required this.readAhead,
   });
 
   final List<EditorPage> pages;
@@ -1281,9 +1207,6 @@ class _PagesBuilder extends StatelessWidget {
   /// The part of the note in view, in its own units.
   final Rect boundingBox;
   final double containerWidth;
-
-  /// Pages a screen away are built too, not only those in view.
-  final bool readAhead;
 
   @override
   Widget build(BuildContext context) {
@@ -1301,7 +1224,7 @@ class _PagesBuilder extends StatelessWidget {
       for (int first = 0; first < pages.length; first += 2) {
         final rowHeight = CanvasGestureDetector._rowHeight(pages, first, cell);
         final bottom = topOfPage + rowHeight;
-        final ahead = readAhead ? boundingBox.height : 0.0;
+        final ahead = boundingBox.height;
         final inView =
             boundingBox.bottom + ahead >= topOfPage &&
             boundingBox.top - ahead <= bottom;
@@ -1388,11 +1311,7 @@ class _PagesBuilder extends StatelessWidget {
       final isFocused = page.quill.focusNode.hasFocus;
       // Pages a screen away are built already, so a scroll doesn't have to
       // build and draw each page in the frame it comes into view.
-      final ahead = !readAhead
-          ? 0.0
-          : horizontal
-          ? boundingBox.width
-          : boundingBox.height;
+      final ahead = horizontal ? boundingBox.width : boundingBox.height;
       final isInViewport = horizontal
           ? boundingBox.right + ahead >= topOfPage &&
                 boundingBox.left - ahead <= bottomOfPage

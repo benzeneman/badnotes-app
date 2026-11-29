@@ -8,7 +8,6 @@ import 'package:badnotes/components/home/new_note_button.dart';
 import 'package:badnotes/components/home/note_facts.dart';
 import 'package:badnotes/components/home/page_tile.dart';
 import 'package:badnotes/components/home/preview_card.dart';
-import 'package:badnotes/components/home/trash.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
 import 'package:badnotes/components/ui/ui.dart';
 import 'package:badnotes/data/file_manager/file_manager.dart';
@@ -43,9 +42,6 @@ class _FavoritesPageState extends State<FavoritesPage> {
   StreamSubscription? _fileWrites;
   var _show = _Show.all;
 
-  /// Bumped on each note written or deleted, to check the stars again.
-  var _writes = 0;
-
   void _setState() {
     if (mounted) setState(() {});
   }
@@ -55,9 +51,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
     super.initState();
     selectedFiles.addListener(_onSelection);
     _fileWrites = FileManager.fileWriteStream.stream.listen((event) {
-      if (event.isNoteAsset) return;
-      _writes++;
-      _setState();
+      if (!event.isNoteAsset) _setState();
     });
   }
 
@@ -96,20 +90,14 @@ class _FavoritesPageState extends State<FavoritesPage> {
         for (final MapEntry(key: path, value: f) in facts.entries)
           for (final page in f.bookmarks) (path, page),
     ];
-    // checked on changes, not on every build (a selection, say)
-    final starred = useMemoized(
-      () => [
+    final files = [
+      if (_show == .all || _show == .notebooks)
         for (final path in favorites)
           // a starred note moved to the trash keeps its star, re-pointed
           // into the hidden trash folder
           if (isVisiblePath(path) &&
               FileManager.getFile(path + Editor.extension).existsSync())
             path,
-      ],
-      [favorites, _writes],
-    );
-    final files = [
-      if (_show == .all || _show == .notebooks) ...starred,
     ];
     final folders = [
       if (_show == .all || _show == .folders)
@@ -171,20 +159,16 @@ class _FavoritesPageState extends State<FavoritesPage> {
             SliverLayoutBuilder(
               builder: (context, constraints) {
                 final width = constraints.crossAxisExtent;
-                // as the desk's grid: phones two a row, three from 480 dp
-                final phone = HomeChrome.isPhone(context);
-                final gap = phone ? 12.0 : 18.0;
+                const gap = 18.0;
                 final minWidth = DocumentGrid.minCoverWidth(
                   stows.homeCoverSize.value,
                   wide: HomeChrome.isWide(context),
                 );
-                final columns = phone
-                    ? (MediaQuery.sizeOf(context).width >= 480 ? 3 : 2)
-                    : ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
+                final columns = ((width + gap) / (minWidth + gap))
+                    .floor()
+                    .clamp(2, 10);
                 final tileWidth = (width - gap * (columns - 1)) / columns;
-                final tileHeight = tileWidth * 4 / 3 +
-                    10 +
-                    MediaQuery.textScalerOf(context).scale(40);
+                final tileHeight = tileWidth * 4 / 3 + 10 + 40;
                 return SliverGrid.builder(
                   gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                     crossAxisCount: columns,
@@ -280,7 +264,7 @@ class _FavoritesPageState extends State<FavoritesPage> {
           final children = await FileManager.getChildrenOfDirectory(path);
           return children?.isEmpty ?? true;
         },
-        delete: (_) => Trash.moveFolderToTrash(path),
+        delete: (_) async => FileManager.deleteDirectory(path),
       ),
     );
   }

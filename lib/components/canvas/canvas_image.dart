@@ -133,11 +133,10 @@ class _CanvasImageState extends State<CanvasImage> {
             cursor: MouseCursor.defer,
             // Moving, resizing and turning go through the lasso tool (tap a
             // picture to select it): handling drags here fought the canvas's
-            // own gestures. A long press picks it with the lasso (the
-            // editor's); its options are in the bottom sheet, or a right
-            // click.
+            // own gestures. A long press opens the picture's menu.
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
+              onLongPress: showModal,
               onSecondaryTap: showModal,
               child: DecoratedBox(
                 decoration: BoxDecoration(

@@ -26,7 +26,6 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/components/canvas/shape_style.dart';
-import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/components/editor_ui/paste_pill.dart';
 import 'package:badnotes/components/editor_ui/color_panel.dart';
 import 'package:badnotes/components/editor_ui/editor_ui_colors.dart';
@@ -148,10 +147,6 @@ class Editor extends StatefulWidget {
   /// waits for it, or it was read as it was before (or empty) and its next
   /// save lost what was just written.
   static final closing = <String, Future<void>>{};
-
-  /// Notes opened again while [closing]: the closed editor's thumbnail is
-  /// drawn now rather than once the screen is quiet.
-  static final _reopened = <String>{};
 
   /// The notes open in an editor now, by path (twice for one open in two
   /// panes). Sync doesn't write a cloud version over one of these: the
@@ -330,9 +325,6 @@ class EditorState extends State<Editor> {
   /// [onStylusButtonChanged].
   Tool? _toolBeforeStylusButton;
 
-  /// Whether the pen's side button is held now.
-  var _stylusButtonHeld = false;
-
   /// Back to the tool from before the stylus button was held. A lasso
   /// selection made with the button stays, to be moved.
   void _restoreAfterStylusButton() {
@@ -348,25 +340,13 @@ class EditorState extends State<Editor> {
     EditorSignals.covered.addListener(_onCovered);
     // the tools move between the header and a floating bar with its edge
     stows.floatingToolbarEdge.addListener(_toolbarMoved);
-    // dropped at the top, the floating bar's pen glides up into the header
-    FloatingToolbar.topIsHeader = _topIsHeader;
-    FloatingToolbar.headerCenter = _headerCenter;
     // the page as it was left, shown at once while the note opens
-    widget.initialPath.then((path) async {
+    widget.initialPath.then((path) {
       final picture = FileManager.getFile('$path.open.png');
-      if (!mounted ||
-          coreInfo.readOnlyReason != .placeholder ||
-          NoteLocks.isProtected(path) ||
-          !picture.existsSync()) {
-        return;
-      }
-      // decoded before it shows, not blank for its first frames; the
-      // picture from the last time it was left, not one cached before that
-      final image = FileImage(picture);
-      await image.evict();
-      if (!mounted) return;
-      await precacheImage(image, context);
-      if (mounted && coreInfo.readOnlyReason == .placeholder) {
+      if (mounted &&
+          coreInfo.readOnlyReason == .placeholder &&
+          !NoteLocks.isProtected(path) &&
+          picture.existsSync()) {
         setState(() => _openingPicture = picture);
       }
     });
@@ -541,19 +521,6 @@ class EditorState extends State<Editor> {
     if (widget.customTitle == null) NoteTabs.open(coreInfo.filePath);
 
     if (widget.pdfPath case final pdf?) await importPdfFromFilePath(pdf);
-    // typed and PDF text (a PDF just imported too) searchable at once
-    _indexText();
-  }
-
-  void _indexText() {
-    if (!mounted || coreInfo.readOnly) return;
-    unawaited(
-      HandwritingOcr.indexNote(
-        coreInfo.filePath,
-        coreInfo.pages,
-        handwriting: false,
-      ),
-    );
   }
 
   /// Completes once the page opening this editor has finished sliding in, or
@@ -585,16 +552,10 @@ class EditorState extends State<Editor> {
     final loading = LagRecorder.span(
       'open note: start reading',
       () async {
-        final closing = Editor.waitForClosing
-            ? Editor.closing[filePath]
-            : null;
-        if (closing != null) {
-          Editor._reopened.add(filePath);
-          await closing.timeout(
-            const Duration(seconds: 10),
-            onTimeout: () {},
-          );
-        }
+        if (Editor.waitForClosing) await Editor.closing[filePath]?.timeout(
+          const Duration(seconds: 10),
+          onTimeout: () {},
+        );
         return EditorCoreInfo.loadFromFilePath(filePath);
       },
     );
@@ -1790,26 +1751,17 @@ class EditorState extends State<Editor> {
   Timer? _longPressTimer;
 
   /// The picture, sticky note or shape under [globalPosition] that holding
-  /// still there picks with the lasso, with any tool but the eraser and the
-  /// laser.
+  /// still there picks, unless the lasso is in use (it has its own menu).
   ({int pageIndex, Stroke? shape, EditorImage? image})? _heldPickable(
     Offset globalPosition,
   ) {
-    if (currentTool is Eraser || currentTool is LaserPointer) return null;
+    if (currentTool is Select || currentTool is Eraser) return null;
     final pageIndex = onWhichPageIsFocalPoint(globalPosition);
     if (pageIndex == null) return null;
     final page = coreInfo.pages[pageIndex];
     final renderBox = page.renderBox;
     if (renderBox == null) return null;
     final position = renderBox.globalToLocal(globalPosition);
-    // the lasso held on what it has picked is about to move all of it
-    final select = Select.currentSelect;
-    if (currentTool is Select &&
-        select.doneSelecting &&
-        select.selectResult.pageIndex == pageIndex &&
-        select.grabs(position)) {
-      return null;
-    }
     final shape = _shapeAt(page, position);
     final image = shape == null ? _imageAt(page, position) : null;
     if (shape == null && image == null) return null;
@@ -1821,8 +1773,6 @@ class EditorState extends State<Editor> {
   /// there. A pen's stroke that had just started is dropped: it was only the
   /// hold.
   Future<void> _onCanvasLongPress(Offset globalPosition) async {
-    // presenting: a laser held still is pointing, never asking for a menu
-    if (currentTool is LaserPointer) return;
     if (_toolsHidden) {
       final end = await showAppleDialog<bool>(
         context: context,
@@ -1857,31 +1807,16 @@ class EditorState extends State<Editor> {
     final renderBox = page.renderBox;
     if (renderBox == null) return;
     final position = renderBox.globalToLocal(globalPosition);
-    final tool = currentTool;
-    final held = _heldPickable(globalPosition);
-    // the page menu is for writing tools (and the lasso's Paste here)
-    final menu =
-        (tool is Pen && tool is! ShapePen && tool is! Tape) || tool is Select;
-    final loop =
-        stows.holdLoopToLasso.value &&
-        tool is Pen &&
-        _lastLoop?.page == page;
-    if (held == null && !menu && !loop) return;
+    // pictures have their own long-press menu with the lasso
+    if (currentTool is Select && _imageAt(page, position) != null) return;
 
     _tapDownAt = null;
     Pen.currentStroke = null;
     page.currentStrokeTick.value++;
-
-    // held on a loop just drawn round some ink: the ink is lassoed
-    if (loop && _lassoFromHeldLoop(page, position)) {
-      HapticFeedback.mediumImpact();
-      return;
-    }
-    if (held == null && !menu) return;
     HapticFeedback.mediumImpact();
 
     // held still on a picture, sticky note or shape: picks it (a link opens)
-    if (held != null) {
+    if (_heldPickable(globalPosition) case final held?) {
       final (:pageIndex, :shape, :image) = held;
       if (image is SvgEditorImage) {
         final bytes = await image.fileBytes();
@@ -1889,6 +1824,7 @@ class EditorState extends State<Editor> {
         final pin = bytes == null ? null : pinFromSvg(utf8.decode(bytes));
         if (pin != null) return _openPin(image, pin, editable: true);
       }
+      final tool = currentTool;
       setState(() {
         if (tool is! Select) _toolBeforeTapEdit = tool;
         final lastNonEraserTool = _lastNonEraserTool;
@@ -2425,8 +2361,6 @@ class EditorState extends State<Editor> {
 
   void _onCanvasPointerDown(PointerDownEvent event) {
     if (currentTool is LaserPointer) LaserPointer.noteActivity();
-    // a hand coming down as the laser lifts is resting, not scrolling
-    PalmRejection.laserActive = currentTool is LaserPointer;
     _pointersDown++;
     if (_pointersDown >= 2) _hadMultiTouch = true;
     _tapDownAt = _pointersDown == 1 ? event.position : null;
@@ -2437,9 +2371,7 @@ class EditorState extends State<Editor> {
       final position = event.position;
       _longPressTimer = Timer(
         // held on a picture or shape, it's picked sooner than the page menu
-        _heldPickable(position) != null ||
-                (_lastLoop != null &&
-                    inLoopHoldWindow(_lastLoop!.at, _tapDownTime))
+        _heldPickable(position) != null
             ? const Duration(milliseconds: 400)
             : const Duration(milliseconds: 600),
         () => _onCanvasLongPress(position),
@@ -3056,16 +2988,10 @@ class EditorState extends State<Editor> {
 
     if (currentTool is Pen) {
       if (!_drawHoldSnapped) {
-        (currentTool as Pen).onDragUpdate(
-          position,
-          currentPressure,
-          time: details.sourceTimeStamp,
-        );
+        (currentTool as Pen).onDragUpdate(position, currentPressure);
         _armDrawHold(position);
         page.currentStrokeTick.value++;
       } else {
-        // a held shape has no tail running on ahead
-        Pen.recentSamples.clear();
         _resizeHeldShape(position);
         page.currentStrokeTick.value++;
       }
@@ -3317,22 +3243,10 @@ class EditorState extends State<Editor> {
 
   void onDrawEnd(ScaleEndDetails details) {
     _inkingAt.value = null;
-    if (!LagRecorder.enabled) {
-      _onDrawEnd(details);
-    } else {
-      final tool = _toolForLag;
-      LagRecorder.span('lift', () => _onDrawEnd(details));
-      LagRecorder.doing('after $tool', lasts: const Duration(seconds: 1));
-    }
-    // the pen's button was let go during the stroke: the tool from before
-    // comes back now that the stroke is done
-    if (!_stylusButtonHeld) {
-      stylusButtonWasPressed = false;
-      if (_toolBeforeStylusButton != null) {
-        _restoreAfterStylusButton();
-        if (mounted) setState(() {});
-      }
-    }
+    if (!LagRecorder.enabled) return _onDrawEnd(details);
+    final tool = _toolForLag;
+    LagRecorder.span('lift', () => _onDrawEnd(details));
+    LagRecorder.doing('after $tool', lasts: const Duration(seconds: 1));
   }
 
   /// Whether the selection is being moved, turned or resized now.
@@ -3366,9 +3280,9 @@ class EditorState extends State<Editor> {
     }
     bool shouldSave = true;
     _drawHoldTimer?.cancel();
-    // what the page list shows, to only rebuild if it changes (undo and
-    // redo listen to the history by themselves)
+    // what the toolbar and page list show, to only rebuild if it changes
     final pageCount = coreInfo.pages.length;
+    final couldUndo = history.canUndo, couldRedo = history.canRedo;
     final tool = currentTool;
     void finish() {
       if (tool is Pen) {
@@ -3461,18 +3375,7 @@ class EditorState extends State<Editor> {
         // repaints the page for it, so it could vanish until the next repaint.
         page.redrawStrokes();
         audioNotes?.onStrokeAdded(newStroke);
-        final added = HistoricAdd(strokes: [newStroke], images: []);
-        history.recordChange(added);
-        // only the cheap check now: what it goes round is looked at if the
-        // pen comes back to hold it, see [_lassoFromHeldLoop]
-        _lastLoop =
-            stows.holdLoopToLasso.value &&
-                currentTool is! ShapePen &&
-                currentTool is! Tape &&
-                currentTool is! Highlighter &&
-                isClosedLoop(newStroke.centerPoints)
-            ? (stroke: newStroke, item: added, page: page, at: DateTime.now())
-            : null;
+        history.recordChange(HistoricAdd(strokes: [newStroke], images: []));
         _recordedThisGesture = true;
         _lastInkTime = DateTime.now();
       } else if (tool is Eraser) {
@@ -3647,7 +3550,10 @@ class EditorState extends State<Editor> {
       // at the end of each stroke. The ink repaints by itself.
       finish();
       page.currentStrokeTick.value++;
-      if (coreInfo.pages.length != pageCount || currentTool != tool) {
+      if (coreInfo.pages.length != pageCount ||
+          history.canUndo != couldUndo ||
+          history.canRedo != couldRedo ||
+          currentTool != tool) {
         setState(() {});
       }
     } else {
@@ -3719,25 +3625,20 @@ class EditorState extends State<Editor> {
     isHovering = false;
   }
 
-  /// The pen's side button went down or up. Held while hovering or as the
-  /// pen touches down, it swaps in the tool picked in settings until let go;
-  /// pressed while writing, it only marks the stroke (see [stylusButtonWasPressed]).
+  /// The pen's side button went down or up. Held while hovering, it swaps
+  /// in the tool picked for it in settings until it is let go; pressed
+  /// while writing, it only marks the stroke (see [stylusButtonWasPressed]).
   void onStylusButtonChanged(bool buttonIsPressed) {
     stylusButtonWasPressed |= buttonIsPressed;
-    _stylusButtonHeld = buttonIsPressed;
 
-    if (!buttonIsPressed) {
-      // The pen lifting says so before the stroke ends: the stroke ends
-      // with its own tool first, see [onDrawEnd].
-      if (InkCache.penDown || _toolBeforeStylusButton == null) return;
+    if (!buttonIsPressed && _toolBeforeStylusButton != null) {
       _restoreAfterStylusButton();
       if (mounted) setState(() {});
       return;
     }
-    // held while hovering or as the pen touches down; mid-stroke it only
-    // marks the stroke
-    if (!InkCache.penDown) {
-      // the tool chosen in settings, until released
+    if (!isHovering) return;
+    if (buttonIsPressed) {
+      // held while hovering: the tool chosen in settings, until released
       final Tool tool = switch (stows.stylusButtonTool.value) {
         1 => Select.currentSelect,
         2 => Highlighter.currentHighlighter,
@@ -4846,72 +4747,19 @@ class EditorState extends State<Editor> {
     return erased;
   }
 
-  /// Whether [points] go round and end near where they began, long enough
-  /// to be drawn round something: [_lassoFromLoop]'s first check, cheap
-  /// enough for every lift.
-  @visibleForTesting
-  static bool isClosedLoop(List<Offset> points) {
+  /// Selects what a pen loop was drawn around, see [Stows.circleToLasso].
+  /// Returns whether it did, and so the loop isn't kept as ink.
+  bool _lassoFromLoop(Stroke loop, EditorPage page) {
+    final points = loop.centerPoints;
     if (points.length < 12) return false;
     var length = 0.0;
     for (int i = 1; i < points.length; i++) {
       length += (points[i] - points[i - 1]).distance;
     }
     if (length < 150) return false;
-    return (points.first - points.last).distance <= max(30.0, length * 0.12);
-  }
-
-  /// How soon after a loop is drawn holding the pen on it lassoes
-  /// ([Stows.holdLoopToLasso]).
-  static const loopHoldWindow = Duration(milliseconds: 1500);
-
-  /// The last loop the pen drew ([isClosedLoop]), and the change that added it.
-  ({Stroke stroke, HistoricAdd item, EditorPage page, DateTime at})? _lastLoop;
-
-  /// Whether the press that started at [pressedAt] came soon enough after
-  /// the loop drawn at [loopAt] to lasso with it.
-  @visibleForTesting
-  static bool inLoopHoldWindow(DateTime loopAt, DateTime pressedAt) {
-    final since = pressedAt.difference(loopAt);
-    return !since.isNegative && since <= loopHoldWindow;
-  }
-
-  /// The pen held on the loop it just drew round some ink: the loop goes
-  /// and what it went round is selected, as if drawn with the lasso. False,
-  /// with nothing changed, if this hold isn't that.
-  bool _lassoFromHeldLoop(EditorPage page, Offset position) {
-    final loop = _lastLoop;
-    if (loop == null ||
-        loop.page != page ||
-        !inLoopHoldWindow(loop.at, _tapDownTime) ||
-        // undone, or something else done since
-        !identical(history.savePoint.last, loop.item) ||
-        !page.strokes.contains(loop.stroke)) {
+    if ((points.first - points.last).distance > max(30.0, length * 0.12)) {
       return false;
     }
-    final reach = max(
-      loop.stroke.options.size,
-      16 / _transformationController.value.approxScale,
-    );
-    if (!loop.stroke.touchedBy(position, position, reach)) return false;
-    _lastLoop = null;
-    page.strokes.remove(loop.stroke);
-    history.removeAccidentalStroke();
-    if (_lassoFromLoop(loop.stroke, page)) {
-      autosaveAfterDelay();
-      return true;
-    }
-    // nothing in it to pick: it stays the ink it was
-    page.insertStroke(loop.stroke);
-    history.recordChange(loop.item);
-    page.redrawStrokes();
-    return false;
-  }
-
-  /// Selects what a pen loop was drawn around, see [Stows.circleToLasso].
-  /// Returns whether it did, and so the loop isn't kept as ink.
-  bool _lassoFromLoop(Stroke loop, EditorPage page) {
-    final points = loop.centerPoints;
-    if (!isClosedLoop(points)) return false;
     final path = Path()..addPolygon(points, true);
     final bounds = path.getBounds();
     bool inside(Offset p) => bounds.contains(p) && path.contains(p);
@@ -5739,9 +5587,7 @@ class EditorState extends State<Editor> {
           builder: (context, _, _) => _toolbar(
             context,
             ToolbarPart.header,
-            title: KeyedSubtree(
-              key: _headerTitleKey,
-              child: docked
+            title: docked
                 ? _dockedToolRow(context, bottom: false)
                 : _toolsInHeader(context)
                 ? _headerTools(context)
@@ -5755,7 +5601,6 @@ class EditorState extends State<Editor> {
                       style: BnType.caption.copyWith(color: colors.muted),
                     ),
                   ),
-            ),
             centerTitle: true,
             undoPill: docked ? _undoRedo(context, floating: false) : null,
             timerChip: timers,
@@ -5840,21 +5685,33 @@ class EditorState extends State<Editor> {
   Widget _headerTools(BuildContext context) {
     final grip = Draggable<Object>(
       axis: null,
-      // the round pen under the finger, as when the floating bar is moved
-      // (a "Tools" chip before); not a second live toolbar, which would
-      // bind the shortcuts twice
-      dragAnchorStrategy: pointerDragAnchorStrategy,
-      feedback: Transform.translate(
-        offset: const Offset(-28, -28),
-        child: FloatingToolbar.pen(
-          context,
-          BnToolIcons.of(currentTool.toolId),
+      // a light stand-in while dragged: a second live toolbar would bind
+      // the shortcuts twice
+      feedback: Material(
+        color: Colors.transparent,
+        child: Opacity(
+          opacity: 0.9,
+          child: BnToolDock(
+            vertical: false,
+            children: [
+              const BnDragHandle(),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Text(
+                  'Tools',
+                  style: BnType.body.copyWith(
+                    color: BadNotesColors.of(context).text,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
       childWhenDragging: const Opacity(opacity: 0.3, child: BnDragHandle()),
       onDragEnd: (details) {
         final size = MediaQuery.sizeOf(context);
-        // the pointer, where the pen's middle is
         final at = details.offset;
         final edge = at.dx < size.width * 0.25
             ? ToolbarEdge.left
@@ -5866,8 +5723,6 @@ class EditorState extends State<Editor> {
         // let go near the top: it stays in the header
         if (edge == null) return;
         HapticFeedback.selectionClick();
-        // the bar glides from here to its edge and opens up
-        FloatingToolbar.arriveAt = at;
         stows.floatingToolbarAlong.value = 0.5;
         stows.floatingToolbarEdge.value = edge.index;
       },
@@ -5900,26 +5755,6 @@ class EditorState extends State<Editor> {
       _headerHasTools(context) &&
       MediaQuery.sizeOf(context).width >= 1000 &&
       const {-1, 0}.contains(stows.floatingToolbarEdge.value);
-
-  /// Around the header's middle ("Page 1 of 2", or the tools).
-  final _headerTitleKey = GlobalKey();
-
-  /// The middle of the header's middle (global), for the floating bar's pen
-  /// to glide into ([FloatingToolbar.headerCenter]).
-  Offset? _headerCenter() {
-    final box = _headerTitleKey.currentContext?.findRenderObject() as RenderBox?;
-    if (box == null || !box.hasSize) return null;
-    return box.localToGlobal(box.size.center(Offset.zero));
-  }
-
-  /// Whether the tools would be in the header with the bar at the top,
-  /// for [FloatingToolbar.topIsHeader].
-  bool _topIsHeader() =>
-      mounted &&
-      !stows.toolbarDocked.value &&
-      _showsTools &&
-      _headerHasTools(context) &&
-      MediaQuery.sizeOf(context).width >= 1000;
 
   /// Whether the header (two rows, a tablet's) holds the docked tools.
   bool _headerHasTools(BuildContext context) =>
@@ -5959,34 +5794,31 @@ class EditorState extends State<Editor> {
   /// the docked tools.
   Widget _undoRedo(BuildContext context, {required bool floating}) {
     final colors = BadNotesColors.of(context);
-    // drawn again by itself as strokes come and go, not with the page
-    return RepaintBoundary(
-      child: ValueListenableBuilder(
-        valueListenable: history.changes,
-        builder: (context, _, _) => Container(
-          padding: const EdgeInsets.all(3),
-          decoration: BoxDecoration(
-            color: floating ? colors.surface : colors.sunken,
-            borderRadius: BorderRadius.circular(floating ? 16 : 12),
-            boxShadow: floating ? BnShadows.floating : null,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              BnIconButton(
-                icon: BnIcons.undo,
-                tooltip: 'Undo',
-                color: colors.text2,
-                onPressed: history.canUndo ? undo : null,
-              ),
-              BnIconButton(
-                icon: BnIcons.redo,
-                tooltip: 'Redo',
-                color: colors.text2,
-                onPressed: history.canRedo ? redo : null,
-              ),
-            ],
-          ),
+    return ValueListenableBuilder(
+      valueListenable: history.changes,
+      builder: (context, _, _) => Container(
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: floating ? colors.surface : colors.sunken,
+          borderRadius: BorderRadius.circular(floating ? 16 : 12),
+          boxShadow: floating ? BnShadows.floating : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            BnIconButton(
+              icon: BnIcons.undo,
+              tooltip: 'Undo',
+              color: colors.text2,
+              onPressed: history.canUndo ? undo : null,
+            ),
+            BnIconButton(
+              icon: BnIcons.redo,
+              tooltip: 'Redo',
+              color: colors.text2,
+              onPressed: history.canRedo ? redo : null,
+            ),
+          ],
         ),
       ),
     );
@@ -6139,15 +5971,7 @@ class EditorState extends State<Editor> {
               delete: () => _deleteBoard(coreInfo.filePath),
             )
           : null,
-      openSearch: () => openNoteSearch(
-        context,
-        NoteSearchPanel(
-          texts: _searchTexts,
-          pages: coreInfo.pages,
-          chooseLanguages: _chooseHandwritingLanguages,
-          showHit: _showSearchHit,
-        ),
-      ),
+      openSearch: () => _scaffoldKey.currentState?.openEndDrawer(),
       toggleReadingMode: _toggleReadingMode,
       addPage: _isBoard
           ? (_) => const NewDocumentMenu().newWhiteboard(context)
@@ -6244,9 +6068,8 @@ class EditorState extends State<Editor> {
 
   Timer? _searchHighlightTimer;
 
-  /// Goes to a search result and lights up where it is: the pdf words, the
-  /// handwritten line, or the text box with it. Text in the page itself
-  /// doesn't know where its words are, so nothing lights up for it.
+  /// Goes to a search result. In a pdf the words themselves light up. Typed text
+  /// and handwriting don't know where their words are, so the page does.
   Future<void> _showSearchHit(SearchHit hit, String query) async {
     if (hit.pageIndex >= coreInfo.pages.length) return;
     final page = coreInfo.pages[hit.pageIndex];
@@ -6279,24 +6102,8 @@ class EditorState extends State<Editor> {
         log.warning('Could not find the text on the page', e);
       }
     }
-    if (words.isEmpty) {
-      // a text box or sticky note with the words
-      final q = query.trim().toLowerCase();
-      for (final box in page.images.whereType<SvgEditorImage>()) {
-        try {
-          final bytes = await box.fileBytes();
-          if (bytes == null) continue;
-          final text = stickyNoteFromSvg(
-            utf8.decode(bytes, allowMalformed: true),
-          )?.text;
-          if (text != null && text.toLowerCase().contains(q)) {
-            words.add(box.dstRect);
-          }
-        } catch (_) {}
-      }
-    }
     if (!mounted) return;
-    page.searchHighlights = words;
+    page.searchHighlights = words.isEmpty ? [Offset.zero & page.size] : words;
     page.redrawStrokes();
     if (words.isNotEmpty) _scrollToSpot(hit.pageIndex, words.first.center.dy);
     _searchHighlightTimer?.cancel();
@@ -6905,12 +6712,6 @@ class EditorState extends State<Editor> {
       pdfTexts.add(texts.join(' '));
     }
 
-    // the page's own text and its text boxes and sticky notes, as the home
-    // search reads them
-    final typedTexts = await Future.wait(
-      coreInfo.pages.map(HandwritingOcr.typedTextOf),
-    );
-
     List<OcrPage> all() {
       final handwriting = HandwritingOcr.readPages(coreInfo.filePath);
       return [
@@ -6918,7 +6719,7 @@ class EditorState extends State<Editor> {
           OcrPage(
             key: '',
             lines: handwriting.getOrNull(i)?.lines ?? const [],
-            typed: typedTexts[i],
+            typed: page.quill.controller.document.toPlainText(),
             pdf: pdfTexts.getOrNull(i) ?? '',
           ),
       ];
@@ -7250,9 +7051,7 @@ class EditorState extends State<Editor> {
       allowedExtensions: ['pdf'],
     );
     if (picked == null) return false;
-    final imported = await importPdfFromFilePath(picked.path!);
-    _indexText();
-    return imported;
+    return importPdfFromFilePath(picked.path!);
   }
 
   /// Adds every page of the pdf at [path] as a page of the note, each with
@@ -7773,9 +7572,6 @@ class EditorState extends State<Editor> {
     final mainCanvas = Stack(
       key: _canvasStackKey,
       fit: StackFit.expand,
-      // the floating bar's pen glides up over the header into it; the
-      // canvas clips itself
-      clipBehavior: Clip.none,
       children: [
         Listener(
           onPointerDown: _onCanvasPointerDown,
@@ -7995,7 +7791,7 @@ class EditorState extends State<Editor> {
             Positioned(
               top: 14,
               right: 16,
-              child: BenchFlags.chrome(_undoRedo(context, floating: true)),
+              child: _undoRedo(context, floating: true),
             ),
             if (_toolsInHeader(context))
               // the tools are in the header: only their sizes and colors
@@ -8006,7 +7802,7 @@ class EditorState extends State<Editor> {
                 Positioned(
                   top: 0,
                   left: 0,
-                  child: BenchFlags.chrome(CompositedTransformFollower(
+                  child: CompositedTransformFollower(
                     link: _headerToolsLink,
                     showWhenUnlinked: false,
                     targetAnchor: Alignment.bottomCenter,
@@ -8022,13 +7818,13 @@ class EditorState extends State<Editor> {
                       writingTools: false,
                       opensUp: false,
                     ),
-                  )),
+                  ),
                 )
               else
                 const SizedBox.shrink()
             else
               Positioned.fill(
-                child: BenchFlags.chrome(ToolFloatingBar(
+                child: ToolFloatingBar(
                   currentTool: currentTool,
                   setTool: _setTool,
                   setColor: _setColor,
@@ -8037,7 +7833,7 @@ class EditorState extends State<Editor> {
                   removeAllTape: _removeAllTapeOnPage,
                   dock: (axis) =>
                       _toolbar(context, ToolbarPart.dock, dockAxis: axis),
-                )),
+                ),
               ),
           ],
         ],
@@ -8120,28 +7916,16 @@ class EditorState extends State<Editor> {
             ),
           ),
         ),
-        // opening: the page as it was left, until the note is read, then
-        // faded out over the live pages
-        if (_openingPicture case final picture?)
+        // opening: the page as it was left, until the note is read
+        if (_openingPicture case final picture?
+            when coreInfo.readOnlyReason == .placeholder)
           Positioned.fill(
             child: IgnorePointer(
-              child: AnimatedOpacity(
-                opacity: coreInfo.readOnlyReason == .placeholder ? 1 : 0,
-                duration: BnMotion.fast,
-                curve: BnMotion.curve,
-                onEnd: () {
-                  if (!mounted || coreInfo.readOnlyReason == .placeholder) {
-                    return;
-                  }
-                  setState(() => _openingPicture = null);
-                  unawaited(FileImage(picture).evict());
-                },
-                child: Image.file(
-                  picture,
-                  fit: BoxFit.cover,
-                  alignment: Alignment.topCenter,
-                  gaplessPlayback: true,
-                ),
+              child: Image.file(
+                picture,
+                fit: BoxFit.cover,
+                alignment: Alignment.topCenter,
+                gaplessPlayback: true,
               ),
             ),
           ),
@@ -8313,6 +8097,14 @@ class EditorState extends State<Editor> {
           child: Scaffold(
             key: _scaffoldKey,
             backgroundColor: EditorUi.of(context).desk,
+            // opens from its button: a swipe from the edge would stop the pen
+            endDrawerEnableOpenDragGesture: false,
+            endDrawer: NoteSearchPanel(
+              texts: _searchTexts,
+              pages: coreInfo.pages,
+              chooseLanguages: _chooseHandwritingLanguages,
+              showHit: _showSearchHit,
+            ),
             // The pages view takes the place of the note and its toolbar. The note
             // stays built underneath, only hidden, so it keeps its zoom and scroll
             // and isn't painted while the pages are.
@@ -8413,9 +8205,7 @@ class EditorState extends State<Editor> {
     LagRecorder.doing('leaving note', lasts: const Duration(seconds: 3));
     LagRecorder.note('leave pressed', {'saving': state.name});
     if (didPop) {
-      // left straight away: the note was saved. The pop has begun but
-      // nothing of it is drawn yet
-      _keepLeavePicture();
+      // left straight away: the note was saved
       _left = true;
       return;
     }
@@ -8451,7 +8241,6 @@ class EditorState extends State<Editor> {
       if (!mounted || _left || savingState.value != .saved) return;
       final route = ModalRoute.of(context);
       if (route != null && !route.isCurrent) return;
-      _keepLeavePicture();
       _left = true;
       final navigator = Navigator.of(context);
       if (navigator.canPop()) {
@@ -8991,31 +8780,10 @@ class EditorState extends State<Editor> {
     );
   }
 
-  /// Leaving any other way than back (a tab, a restored version): the
-  /// picture is taken now.
+  /// Keeps a picture of the screen as the note is left, for next time: a
+  /// note opens with it showing at once instead of a blank page.
   @override
   void deactivate() {
-    _keepLeavePicture();
-    super.deactivate();
-  }
-
-  var _leavePictureKept = false;
-
-  /// Moved in the tree, not left: a picture again when it is.
-  @override
-  void activate() {
-    super.activate();
-    _leavePictureKept = false;
-  }
-
-  /// Keeps a picture of the screen as the note is left, for next time: a
-  /// note opens with it showing at once instead of a blank page. Taken
-  /// before the pop starts (taking it, and reading it back from the GPU,
-  /// at the end of the pop's slide made its last frames stutter), and
-  /// written out once nobody is touching the screen.
-  void _keepLeavePicture() {
-    if (_leavePictureKept) return;
-    _leavePictureKept = true;
     // right after a stroke the GPU is still busy with it: no picture then
     // (leaving at that moment was when the app hung)
     final justDrew =
@@ -9046,7 +8814,6 @@ class EditorState extends State<Editor> {
           LagRecorder.step('leave: picture taken');
           final file = FileManager.getFile('${coreInfo.filePath}.open.png');
           unawaited(() async {
-            await _untilQuiet();
             final png = await image.toByteData(format: ui.ImageByteFormat.png);
             image.dispose();
             if (png != null) {
@@ -9058,45 +8825,12 @@ class EditorState extends State<Editor> {
         log.fine('No picture kept for opening next time: $e');
       }
     }
-  }
-
-  /// Waits until nobody has touched the screen for [quiet], at most
-  /// [atMost] or until [hurry] says so: work left for later (a picture read
-  /// back, a thumbnail drawn) then doesn't stutter a scroll or a stroke.
-  static Future<void> _untilQuiet({
-    Duration quiet = const Duration(seconds: 2),
-    Duration atMost = const Duration(seconds: 10),
-    bool Function()? hurry,
-  }) async {
-    if (isThisATest) return;
-    final start = DateTime.now();
-    var last = start;
-    void touched(PointerEvent _) => last = DateTime.now();
-    GestureBinding.instance.pointerRouter.addGlobalRoute(touched);
-    try {
-      while (!(hurry?.call() ?? false)) {
-        final now = DateTime.now();
-        final wait = quiet - now.difference(last);
-        if (wait <= Duration.zero || now.difference(start) >= atMost) break;
-        // looks again often enough to hurry when asked
-        await Future<void>.delayed(
-          wait < const Duration(milliseconds: 250)
-              ? wait
-              : const Duration(milliseconds: 250),
-        );
-      }
-    } finally {
-      GestureBinding.instance.pointerRouter.removeGlobalRoute(touched);
-    }
+    super.deactivate();
   }
 
   @override
   void dispose() {
     LagRecorder.step('editor dispose');
-    if (FloatingToolbar.topIsHeader == _topIsHeader) {
-      FloatingToolbar.topIsHeader = null;
-      FloatingToolbar.headerCenter = null;
-    }
     EditorSignals.covered.removeListener(_onCovered);
     NoteLocks.unlocked.removeListener(_checkLock);
     NoteLocks.book.removeListener(_checkLock);
@@ -9189,14 +8923,10 @@ class EditorState extends State<Editor> {
       _announceQuietWrites();
       // autosaves leave the thumbnail for now (a test's editor is gone
       // with its fake clock before the thumbnail could be drawn). It's
-      // drawn once the home screen has come in and nobody is touching the
-      // screen (or at once when the note is opened again): drawing it takes
-      // the main thread a quarter to half a second, and made scrolling the
-      // home screen stutter.
+      // drawn once the home screen has come in: drawing it takes the main
+      // thread a quarter to half a second, and made that stutter.
       if (_editedThisSession && !coreInfo.readOnly && !isThisATest) {
-        final path = coreInfo.filePath;
         await Future<void>.delayed(const Duration(milliseconds: 900));
-        await _untilQuiet(hurry: () => Editor._reopened.contains(path));
         LagRecorder.step('leave: thumbnail');
         await _saveThumbnail();
         LagRecorder.step('leave: thumbnail done');
@@ -9207,7 +8937,6 @@ class EditorState extends State<Editor> {
         PdfCopies.noteChanged(coreInfo.filePath);
       }
     } finally {
-      Editor._reopened.remove(coreInfo.filePath);
       // closed before its note had loaded: the placeholder every editor
       // shares isn't this one's to dispose
       if (!identical(coreInfo, EditorCoreInfo.placeholder)) coreInfo.dispose();

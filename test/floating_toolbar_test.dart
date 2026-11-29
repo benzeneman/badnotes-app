@@ -43,21 +43,21 @@ void main() {
     );
   }
 
-  testWidgets('held, it shrinks into a round pen under the finger; a line '
-      'only near an edge', (tester) async {
+  testWidgets('held, the whole bar follows; a ghost only near an edge', (
+    tester,
+  ) async {
     await pumpBar(tester);
     final ghost = find.byKey(const ValueKey('toolbar-ghost'));
-    final pen = find.byKey(const ValueKey('toolbar-lifted'));
     final start = tester.getCenter(find.byIcon(Icons.create));
     final gesture = await tester.startGesture(start);
     await tester.pump(const Duration(milliseconds: 400)); // long press
     await gesture.moveTo(const Offset(400, 600));
     await tester.pumpAndSettle();
-    expect(pen, findsOneWidget, reason: 'the round pen');
-    expect(find.byIcon(Icons.brush), findsNothing, reason: 'not the bar');
+    expect(find.byIcon(Icons.brush), findsOneWidget, reason: 'the whole bar');
     expect(
-      (tester.getCenter(pen) - const Offset(400, 600)).distance,
-      lessThan(4),
+      (tester.getCenter(find.byIcon(Icons.create)) - const Offset(400, 600))
+          .distance,
+      lessThan(60),
       reason: 'under the finger',
     );
     expect(ghost, findsNothing, reason: 'far from every edge');

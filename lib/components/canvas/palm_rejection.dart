@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -15,18 +14,8 @@ import 'package:badnotes/data/prefs.dart';
 abstract final class PalmRejection {
   /// How long after the stylus lifts touches are still ignored: the side of
   /// the hand often lands or lifts just after the pen does.
-  static Duration get afterLift => Duration(
-    milliseconds: laserActive
-        ? max(stows.palmAfterLiftMs.value, laserAfterLiftMs)
-        : stows.palmAfterLiftMs.value,
-  );
-
-  /// The laser pointer is in use: presenting, the hand rests on the screen
-  /// between points, and mustn't scroll the page away.
-  static var laserActive = false;
-
-  /// How long touches stay ignored after the laser lifts, at least.
-  static const laserAfterLiftMs = 1500;
+  static Duration get afterLift =>
+      Duration(milliseconds: stows.palmAfterLiftMs.value);
 
   /// How long after the stylus lifts touches where the writing hand rests
   /// ([inHandZone]) are still ignored: no longer than elsewhere (the user
@@ -151,7 +140,6 @@ abstract final class PalmRejection {
 
   /// Forgets the stylus, for tests.
   static void reset() {
-    laserActive = false;
     _stylusDown.clear();
     _touchesDown.clear();
     _bigTouches.clear();

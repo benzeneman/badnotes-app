@@ -1,10 +1,7 @@
-import 'dart:math';
 import 'package:badnotes/data/pro/pro.dart';
 import 'package:badnotes/components/home/cloud_status.dart';
 import 'package:badnotes/components/home/delete_folder_button.dart';
 import 'package:badnotes/components/home/delete_note_button.dart';
-import 'package:badnotes/components/home/documents_grid.dart';
-import 'package:badnotes/components/home/documents_widgets.dart';
 import 'package:badnotes/components/home/home_actions.dart';
 import 'package:badnotes/components/home/home_shell.dart';
 import 'package:badnotes/components/home/move_note_button.dart';
@@ -48,11 +45,7 @@ class DeskFolderTile extends HookWidget {
     required this.name,
     required this.path,
     required this.actions,
-    this.height = 104,
   });
-
-  /// How tall the folder is drawn.
-  final double height;
 
   final String name;
 
@@ -75,7 +68,6 @@ class DeskFolderTile extends HookWidget {
           count: info?.itemsLabel ?? '',
           color: style.shades,
           icon: style.icon,
-          height: height,
           peeks: info?.peeks ?? const [],
           onTap: () => actions.onTap(name),
           onLongPress: () {
@@ -91,317 +83,16 @@ class DeskFolderTile extends HookWidget {
   }
 }
 
-/// A folder as a card beside notebooks' covers, its name and count under it
-/// as theirs are, with the same tap and long press as [DeskFolderTile].
-///
-/// [standing] (folders and notebooks in one grid): a folder standing up in a
-/// cover's space, a little wider than the cover and not as tall, on its
-/// bottom so the names line up ([StandingFolder]). Otherwise (the folders'
-/// own grid) a folder lying as usual, as wide as a cover ([FolderGlyph]).
-class DeskFolderCard extends HookWidget {
-  const new({
-    super.key,
-    required this.name,
-    required this.path,
-    required this.actions,
-    this.standing = true,
-  });
-
-  final String name, path;
-  final FolderActions actions;
-  final bool standing;
-
-  /// How wide a standing folder is, for a cover 1 wide; and how tall.
-  static const standingWidth = 1.08, standingHeight = 1.12;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = BadNotesColors.of(context);
-    final info = useValueListenable(FolderInfos.of(path));
-    final style = useValueListenable(FolderStyles.of(path));
-    final Widget art = standing
-        ? AspectRatio(
-            aspectRatio: 3 / 4,
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final w = box.maxWidth * standingWidth;
-                final h = box.maxWidth * standingHeight;
-                return Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Positioned(
-                      left: (box.maxWidth - w) / 2,
-                      top: box.maxHeight - h,
-                      width: w,
-                      height: h,
-                      child: StandingFolder(color: style.shades, icon: style.icon),
-                    ),
-                    Positioned(
-                      top: box.maxHeight - h * (1 - 0.18) + 6,
-                      right: 6 - (w - box.maxWidth) / 2,
-                      child: LockBadge(path: path, size: 20),
-                    ),
-                  ],
-                );
-              },
-            ),
-          )
-        : AspectRatio(
-            aspectRatio: 1 / 0.78,
-            child: LayoutBuilder(
-              builder: (context, box) => Stack(
-                children: [
-                  FolderGlyph(
-                    color: style.shades,
-                    width: box.maxWidth,
-                    icon: style.icon,
-                  ),
-                  Positioned(
-                    top: box.maxHeight * 0.42 + 6,
-                    right: 6,
-                    child: LockBadge(path: path, size: 20),
-                  ),
-                ],
-              ),
-            ),
-          );
-    return Builder(
-      builder: (context) {
-        void menu() {
-          HapticFeedback.mediumImpact();
-          showFolderMenu(context, name: name, path: path, actions: actions);
-        }
-
-        // the name and count under it open it too, not just the folder
-        return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => actions.onTap(name),
-        onLongPress: menu,
-        onSecondaryTap: () =>
-            showFolderMenu(context, name: name, path: path, actions: actions),
-        child: Column(
-          crossAxisAlignment: .start,
-          children: [
-            Pressable(
-              onTap: () => actions.onTap(name),
-              onLongPress: menu,
-              child: art,
-            ),
-            const SizedBox(height: 10),
-            Text(
-              name,
-              maxLines: 1,
-              overflow: .ellipsis,
-              style: BnType.body.copyWith(
-                color: colors.text,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            Text(
-              info?.itemsLabel ?? '',
-              maxLines: 1,
-              overflow: .ellipsis,
-              style: BnType.caption.copyWith(color: colors.muted),
-            ),
-          ],
-        ),
-      );
-      },
-    );
-  }
-}
-
-/// A folder as a row of the list view, like a notebook's: a small standing
-/// folder as big as the covers in the list, its name and count, and "More".
-class DeskFolderRow extends HookWidget {
-  const new({
-    super.key,
-    required this.name,
-    required this.path,
-    required this.actions,
-  });
-
-  final String name, path;
-  final FolderActions actions;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = BadNotesColors.of(context);
-    final info = useValueListenable(FolderInfos.of(path));
-    final style = useValueListenable(FolderStyles.of(path));
-    final thumb = DocumentRowSize.current();
-    return Builder(
-      builder: (context) {
-        void menu() =>
-            showFolderMenu(context, name: name, path: path, actions: actions);
-        return Material(
-          type: MaterialType.transparency,
-          child: InkWell(
-            onTap: () => actions.onTap(name),
-            onLongPress: () {
-              HapticFeedback.mediumImpact();
-              menu();
-            },
-            onSecondaryTap: menu,
-            hoverColor: colors.rowHover,
-            child: SizedBox(
-              height: thumb.rowHeight,
-              child: Row(
-                children: [
-                  const SizedBox(width: 16),
-                  SizedBox(
-                    width: thumb.width,
-                    height: thumb.height,
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: AspectRatio(
-                        aspectRatio: DeskFolderCard.standingWidth /
-                            DeskFolderCard.standingHeight,
-                        child: StandingFolder(color: style.shades, icon: style.icon),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: .center,
-                      crossAxisAlignment: .start,
-                      children: [
-                        Text(
-                          name,
-                          maxLines: 1,
-                          overflow: .ellipsis,
-                          style: BnType.body.copyWith(
-                            color: colors.text,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          info?.itemsLabel ?? '',
-                          maxLines: 1,
-                          style: BnType.caption.copyWith(color: colors.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  LockBadge(path: path, size: 18),
-                  BnIconButton(icon: BnIcons.more, tooltip: 'More', onPressed: menu),
-                  const SizedBox(width: 8),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-/// A folder standing up: its tab, the back, a sheet peeking out and the
-/// front, filling the space it's given ([DeskFolderCard.standing]).
-class StandingFolder extends StatelessWidget {
-  const new({super.key, required this.color, this.icon});
-
-  final BnFolderShades color;
-  final BnFolderIcon? icon;
-
-  @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) {
-      final w = box.maxWidth, h = box.maxHeight;
-      final r = w * 0.09;
-      return Stack(
-        children: [
-          Positioned(
-            left: w * 0.06,
-            top: 0,
-            width: w * 0.4,
-            height: h * 0.1,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: color.back,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(r * 0.8)),
-              ),
-            ),
-          ),
-          Positioned.fill(
-            top: h * 0.06,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: color.back,
-                borderRadius: BorderRadius.circular(r),
-              ),
-            ),
-          ),
-          Positioned(
-            left: w * 0.07,
-            right: w * 0.07,
-            top: h * 0.1,
-            height: h * 0.3,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: const Color(0xFFFFFFFF),
-                borderRadius: BorderRadius.circular(r * 0.4),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x14000000), blurRadius: 2, offset: Offset(0, 1)),
-                ],
-              ),
-            ),
-          ),
-          Positioned.fill(
-            top: h * 0.18,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: color.front,
-                borderRadius: BorderRadius.circular(r),
-                boxShadow: const [
-                  BoxShadow(color: Color(0x14000000), blurRadius: 6, offset: Offset(0, -2)),
-                ],
-              ),
-              child: icon == null
-                  ? null
-                  : Center(
-                      child: BnPathIcon(
-                        icon!.path,
-                        size: w * 0.28,
-                        color: color.ink,
-                        strokeWidth: 2,
-                      ),
-                    ),
-            ),
-          ),
-        ],
-      );
-    },
-  );
-}
-
 /// A small folder drawn in [color]'s two tones, e.g. beside a folder's title.
 class FolderGlyph extends StatelessWidget {
-  const new({
-    super.key,
-    this.color = BnFolderColor.lavender,
-    this.width = 52,
-    this.height,
-    this.icon,
-  });
+  const new({super.key, this.color = BnFolderColor.lavender, this.width = 52});
 
   final BnFolderShades color;
   final double width;
 
-  /// How tall; 0.78 of [width] when null. Taller, the tab and the back keep
-  /// their size and the front grows: a folder as tall as a notebook's cover.
-  final double? height;
-
-  /// Drawn on the folder's front, in its ink.
-  final BnFolderIcon? icon;
-
   @override
   Widget build(BuildContext context) {
-    final w = width, h = height ?? width * 0.78;
-    // the parts as tall as on a folder 0.78 of its width, at most
-    final s = min(h, w * 0.78);
+    final w = width, h = width * 0.78;
     return SizedBox(
       width: w,
       height: h,
@@ -411,7 +102,7 @@ class FolderGlyph extends StatelessWidget {
             left: 0,
             top: 0,
             width: w * 0.42,
-            height: s * 0.3,
+            height: h * 0.3,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color.back,
@@ -422,7 +113,7 @@ class FolderGlyph extends StatelessWidget {
             ),
           ),
           Positioned.fill(
-            top: s * 0.16,
+            top: h * 0.16,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color.back,
@@ -431,22 +122,12 @@ class FolderGlyph extends StatelessWidget {
             ),
           ),
           Positioned.fill(
-            top: s * 0.42,
+            top: h * 0.42,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 color: color.front,
                 borderRadius: BorderRadius.circular(w * 0.12),
               ),
-              child: icon == null
-                  ? null
-                  : Center(
-                      child: BnPathIcon(
-                        icon!.path,
-                        size: s * 0.3,
-                        color: color.ink,
-                        strokeWidth: 2,
-                      ),
-                    ),
             ),
           ),
         ],
@@ -655,7 +336,6 @@ class _FolderMenu extends HookWidget {
               folderName: name,
               deleteFolder: actions.delete,
               isFolderEmpty: actions.isEmpty,
-              folderPath: path,
             ).open(page),
           ),
         ),
@@ -1132,8 +812,7 @@ class HomePageFrame extends StatelessWidget {
         children: [
           CustomScrollView(
             slivers: [
-              Builder(
-                builder: (context) => SliverPadding(
+              SliverPadding(
                 padding: EdgeInsets.fromLTRB(
                   margin,
                   MediaQuery.paddingOf(context).top + (selecting ? 14 : 26),
@@ -1149,7 +828,6 @@ class HomePageFrame extends StatelessWidget {
                               selectedFiles!.value = [...selectable],
                         )
                       : const HomeHeader(),
-                ),
                 ),
               ),
               if (selecting)
@@ -1178,20 +856,14 @@ class HomePageFrame extends StatelessWidget {
                   padding: EdgeInsets.symmetric(horizontal: margin),
                   sliver: sliver,
                 ),
-              // the insets are read in small builders, so a keyboard
-              // opening doesn't rebuild the page each frame
               SliverToBoxAdapter(
-                child: Builder(
-                  builder: (context) =>
-                      SizedBox(height: HomeChrome.bottomRoom(context)),
-                ),
+                child: SizedBox(height: HomeChrome.bottomRoom(context)),
               ),
             ],
           ),
           const SyncErrorBanner(),
           if (selectedFiles != null)
-            Builder(
-              builder: (context) => Positioned(
+            Positioned(
               left: 12,
               right: 12,
               bottom: HomeChrome.safeBottom(context) + 18,
@@ -1201,7 +873,6 @@ class HomePageFrame extends StatelessWidget {
                   visible: selecting,
                   child: NotebookSelectionBar(selectedFiles: selectedFiles!),
                 ),
-              ),
               ),
             ),
         ],
@@ -1391,13 +1062,30 @@ class _EditFolderState extends State<_EditFolder> {
             ],
           ),
           label('Icon', _style.icon?.label ?? 'None'),
-          FolderIconPicker(
-            selected: _style.icon,
-            onChanged: (icon) => setState(
-              () => _style = icon == null
-                  ? _style.copyWith(noIcon: true)
-                  : _style.copyWith(icon: icon),
-            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _IconChoice(
+                selected: _style.icon == null,
+                onTap: () => setState(() => _style = _style.copyWith(noIcon: true)),
+                child: Text(
+                  'None',
+                  style: BnType.micro.copyWith(color: colors.muted),
+                ),
+              ),
+              for (final icon in BnFolderIcon.all)
+                _IconChoice(
+                  selected: _style.icon == icon,
+                  onTap: () =>
+                      setState(() => _style = _style.copyWith(icon: icon)),
+                  child: BnPathIcon(
+                    icon.path,
+                    size: 18,
+                    color: _style.icon == icon ? colors.accent : colors.text2,
+                  ),
+                ),
+            ],
           ),
           const SizedBox(height: 22),
           Row(
@@ -1441,41 +1129,6 @@ class _EditFolderState extends State<_EditFolder> {
   }
 }
 
-/// "None" and every [BnFolderIcon], to pick a folder's icon: in the new
-/// folder and edit folder dialogs.
-class FolderIconPicker extends StatelessWidget {
-  const new({super.key, required this.selected, required this.onChanged});
-
-  final BnFolderIcon? selected;
-  final ValueChanged<BnFolderIcon?> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = BadNotesColors.of(context);
-    return Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      children: [
-        _IconChoice(
-          selected: selected == null,
-          onTap: () => onChanged(null),
-          child: Text('None', style: BnType.micro.copyWith(color: colors.muted)),
-        ),
-        for (final icon in BnFolderIcon.all)
-          _IconChoice(
-            selected: selected == icon,
-            onTap: () => onChanged(icon),
-            child: BnPathIcon(
-              icon.path,
-              size: 18,
-              color: selected == icon ? colors.accent : colors.text2,
-            ),
-          ),
-      ],
-    );
-  }
-}
-
 class _IconChoice extends StatelessWidget {
   const _IconChoice({
     required this.selected,
@@ -1494,7 +1147,6 @@ class _IconChoice extends StatelessWidget {
       onTap: onTap,
       child: AnimatedContainer(
         duration: BnMotion.fast,
-        curve: BnMotion.curve,
         width: 46,
         height: 44,
         alignment: Alignment.center,

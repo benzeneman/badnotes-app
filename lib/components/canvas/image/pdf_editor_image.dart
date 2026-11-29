@@ -230,40 +230,6 @@ class PdfEditorImage extends EditorImage {
     return opened.future;
   }
 
-  /// The page, drawn already: set on the copy [drawnAhead] makes.
-  ui.Image? _drawn;
-
-  /// A copy of this page that shows it drawn [width] pixels wide at once,
-  /// for a picture of the note (a thumbnail, an export): [PdfPageView] draws
-  /// a moment after it's built, too late for the picture, which then had a
-  /// blank white page under the ink. Null if the PDF can't be drawn.
-  /// Dispose the copy afterwards.
-  Future<PdfEditorImage?> drawnAhead(double width) async {
-    try {
-      final document = await _openDocument();
-      final page = document.pages[pdfPage];
-      await page.ensureLoaded();
-      // no bigger than [PdfPageView] draws it
-      width = min(width, sqrt(_maxRenderPixels * page.width / page.height));
-      final drawn = await page.render(
-        fullWidth: width,
-        fullHeight: width * page.height / page.width,
-      );
-      if (drawn == null) return null;
-      try {
-        final twin = copy()..newImage = false;
-        // already open: the copy never opens it again
-        twin._pdfDocument.value = document;
-        return twin.._drawn = await drawn.createImage();
-      } finally {
-        drawn.dispose();
-      }
-    } catch (e) {
-      log.warning('drawnAhead: page $pdfPage not drawn: $e');
-      return null;
-    }
-  }
-
   /// An empty box of the page's size until the PDF is open, then the page.
   @override
   Widget buildImageWidget({
@@ -272,41 +238,17 @@ class PdfEditorImage extends EditorImage {
     required bool isBackground,
     required bool invert,
   }) {
-    if (_drawn case final drawn?) {
-      // laid out as [PdfPageView] lays out the page
-      return InvertWidget(
-        invert: invert || darkMode,
-        child: Center(
-          child: AspectRatio(
-            aspectRatio: drawn.width / drawn.height,
-            child: RawImage(image: drawn, fit: BoxFit.fill),
-          ),
-        ),
-      );
-    }
     return ValueListenableBuilder(
       valueListenable: _pdfDocument,
       builder: (context, document, _) => document == null
           ? SizedBox.fromSize(size: srcRect.size)
           : InvertWidget(
               invert: invert || darkMode,
-              child: Stack(
-                fit: StackFit.passthrough,
-                children: [
-                  PdfPageView(
-                    document: document,
-                    pageNumber: pdfPage + 1, // pdfrx counts pages from 1
-                    decoration: const BoxDecoration(),
-                    pageSizeCallback: _renderSizeFor(context),
-                  ),
-                  if (!isThumbnail && InkPixelScale.of(context) != null)
-                    Positioned.fill(
-                      child: _PdfSharpPart(
-                        document: document,
-                        pageNumber: pdfPage + 1,
-                      ),
-                    ),
-                ],
+              child: PdfPageView(
+                document: document,
+                pageNumber: pdfPage + 1, // pdfrx counts pages from 1
+                decoration: const BoxDecoration(),
+                pageSizeCallback: _renderSizeFor(context),
               ),
             ),
     );
@@ -325,48 +267,23 @@ class PdfEditorImage extends EditorImage {
       return null;
     }
     final scale = InkCache.renderScale(pixelScale);
-    final zoom = InkPixelScale.zoomOf(context);
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     return (biggestSize, page, rotationOverride) {
       final swapWH =
           ((rotationOverride ?? page.rotation).index - page.rotation.index) &
               1 ==
           1;
-      return rasterSize(
-        laidOut: biggestSize,
-        page: swapWH ? Size(page.height, page.width) : page.size,
-        scale: scale,
-        devicePixelRatio: devicePixelRatio,
-        zoom: zoom,
-      );
+      final w = swapWH ? page.height : page.width;
+      final h = swapWH ? page.width : page.height;
+      // [biggestSize] is the laid out size in device pixels
+      var fit =
+          min(biggestSize.width / w, biggestSize.height / h) *
+          scale /
+          devicePixelRatio;
+      fit = min(fit, 300 / 72);
+      fit = min(fit, sqrt(_maxRenderPixels / (w * h)));
+      return Size(w * fit, h * fit);
     };
-  }
-
-  /// How big, in pixels, to draw a pdf [page] (its size in points) laid out
-  /// [laidOut] device pixels big on a page drawn at [scale] pixels per unit,
-  /// with the view at [zoom].
-  ///
-  /// Twice as big as it shows, from 100% on: a pinch doesn't draw it again
-  /// (it's only shown bigger), so zooming in up to twice as far stays sharp.
-  /// Zoomed out, where many pages show at once, only as big as it shows.
-  /// Never past 300 dpi or [_maxRenderPixels]; past those, the part on screen
-  /// is drawn over it, see [_PdfSharpPart].
-  @visibleForTesting
-  static Size rasterSize({
-    required Size laidOut,
-    required Size page,
-    required double scale,
-    required double devicePixelRatio,
-    double zoom = 1,
-  }) {
-    final w = page.width, h = page.height;
-    // [laidOut] is the laid out size in device pixels
-    var fit =
-        min(laidOut.width / w, laidOut.height / h) * scale / devicePixelRatio;
-    if (zoom >= 0.9) fit *= 2;
-    fit = min(fit, 300 / 72);
-    fit = min(fit, sqrt(_maxRenderPixels / (w * h)));
-    return Size(w * fit, h * fit);
   }
 
   @override
@@ -399,179 +316,8 @@ class PdfEditorImage extends EditorImage {
   /// Lets go of the PDF's bytes and stops listening for the document.
   @override
   void dispose() {
-    _drawn?.dispose();
-    _drawn = null;
     _pdfDocument.dispose();
     pdfBytes = null;
     super.dispose();
-  }
-}
-
-/// The part of a pdf page on screen, drawn at the zoom it's shown at, over
-/// [PdfPageView]'s picture of the whole page when that's too small to be sharp
-/// there (see [PdfEditorImage.rasterSize]). Drawn once the zoom stops
-/// changing (also while the fingers rest in the middle of a pinch) or a
-/// scroll stops, off the frame; the picture under it shows meanwhile.
-class _PdfSharpPart extends StatefulWidget {
-  const new({required this.document, required this.pageNumber});
-
-  final PdfDocument document;
-
-  /// Counting from 1, as pdfrx does.
-  final int pageNumber;
-
-  @override
-  State<_PdfSharpPart> createState() => _PdfSharpPartState();
-}
-
-class _PdfSharpPartState extends State<_PdfSharpPart> {
-  ui.Image? _image;
-
-  /// Where [_image] goes, in this widget's units.
-  Rect _at = Rect.zero;
-
-  var _attempt = 0;
-  PdfPageRenderCancellationToken? _cancel;
-
-  // as of the last build
-  var _devicePixelRatio = 1.0;
-  var _screen = Rect.zero;
-  double? _pixelScale;
-  var _zoom = 1.0;
-
-  @override
-  void initState() {
-    super.initState();
-    InkCache.zoomStopped.addListener(_draw);
-    InkCache.moving.addListener(_stoppedMoving);
-    // opened zoomed in
-    WidgetsBinding.instance.addPostFrameCallback((_) => _draw());
-  }
-
-  void _stoppedMoving() {
-    if (!InkCache.moving.value) _draw();
-  }
-
-  /// Draws the part on screen at the zoom shown, if the picture of the whole
-  /// page isn't sharp enough there; or lets go of the part, if it is.
-  Future<void> _draw() async {
-    if (!mounted) return;
-    final box = context.findRenderObject();
-    final pixelScale = _pixelScale;
-    if (box is! RenderBox || !box.attached || !box.hasSize) return;
-    if (pixelScale == null || box.size.isEmpty) return;
-    final page = widget.document.pages[widget.pageNumber - 1];
-    if (page.width <= 0 || page.height <= 0) return;
-    final devicePixelRatio = _devicePixelRatio;
-    // where [PdfPageView] puts the page in this box
-    final pageRect = Alignment.center.inscribe(
-      applyBoxFit(BoxFit.contain, page.size, box.size).destination,
-      Offset.zero & box.size,
-    );
-    final toScreen = box.getTransformTo(null);
-    final fromScreen = Matrix4.tryInvert(toScreen);
-    if (fromScreen == null) return;
-    // device pixels for each unit of this box, as shown now
-    final pixels = toScreen.getMaxScaleOnAxis() * devicePixelRatio;
-    final fullWidth = pageRect.width * pixels;
-    final fullHeight = pageRect.height * pixels;
-    final whole = PdfEditorImage.rasterSize(
-      laidOut: box.size * devicePixelRatio,
-      page: page.size,
-      scale: InkCache.renderScale(pixelScale),
-      devicePixelRatio: devicePixelRatio,
-      zoom: _zoom,
-    );
-    final shown = MatrixUtils.transformRect(
-      fromScreen,
-      _screen,
-    ).intersect(pageRect);
-    // the picture of the whole page is sharp enough, or none of it shows
-    if (fullWidth <= whole.width * 1.05 ||
-        shown.width <= 0 ||
-        shown.height <= 0) {
-      _attempt++;
-      _cancel?.cancel();
-      if (_image != null) setState(_letGo);
-      return;
-    }
-    final x = ((shown.left - pageRect.left) * pixels).floor();
-    final y = ((shown.top - pageRect.top) * pixels).floor();
-    final width = (shown.width * pixels).ceil();
-    final height = (shown.height * pixels).ceil();
-    // no bigger than a screen; a big screen zoomed in is left as it is
-    if (width * height > 2 * PdfEditorImage._maxRenderPixels) return;
-    final attempt = ++_attempt;
-    _cancel?.cancel();
-    final cancel = _cancel = page.createCancellationToken();
-    try {
-      final drawn = await page.render(
-        x: x,
-        y: y,
-        width: width,
-        height: height,
-        fullWidth: fullWidth,
-        fullHeight: fullHeight,
-        cancellationToken: cancel,
-      );
-      if (drawn == null) return;
-      try {
-        if (attempt != _attempt || !mounted) return;
-        final image = await drawn.createImage();
-        if (attempt != _attempt || !mounted) return image.dispose();
-        setState(() {
-          _letGo();
-          _image = image;
-          _at = Rect.fromLTWH(
-            pageRect.left + x / pixels,
-            pageRect.top + y / pixels,
-            width / pixels,
-            height / pixels,
-          );
-        });
-      } finally {
-        drawn.dispose();
-      }
-    } catch (e) {
-      PdfEditorImage.log.fine(
-        'part of page ${widget.pageNumber} not drawn: $e',
-      );
-    }
-  }
-
-  void _letGo() {
-    _image?.dispose();
-    _image = null;
-  }
-
-  @override
-  void dispose() {
-    InkCache.zoomStopped.removeListener(_draw);
-    InkCache.moving.removeListener(_stoppedMoving);
-    _attempt++;
-    _cancel?.cancel();
-    _letGo();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    _devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
-    _screen = Offset.zero & MediaQuery.sizeOf(context);
-    final ink = context.dependOnInheritedWidgetOfExactType<InkPixelScale>();
-    _pixelScale = ink?.pixelScale;
-    _zoom = ink?.zoom ?? 1;
-    final image = _image;
-    if (image == null) return const SizedBox.shrink();
-    return IgnorePointer(
-      child: Stack(
-        children: [
-          Positioned.fromRect(
-            rect: _at,
-            child: RawImage(image: image, fit: BoxFit.fill),
-          ),
-        ],
-      ),
-    );
   }
 }

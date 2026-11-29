@@ -446,18 +446,6 @@ class Stows {
   final penReduceLatency = _plain('penReduceLatency', true);
   final penDrawAndHold = _plain('penDrawAndHold', false);
 
-  /// A short, fading guess of where the pen is going, drawn ahead of the
-  /// line being written; never part of the ink.
-  final predictPen = _plain('predictPen', true);
-
-  /// With finger drawing off (a stylus writes), one finger still scrolls.
-  /// Off, it takes two.
-  final allowOneFingerPan = _plain('allowOneFingerPan', true);
-
-  /// Holding the pen on a loop just drawn round ink, within moments of
-  /// drawing it, turns the loop into a lasso selection.
-  final holdLoopToLasso = _plain('holdLoopToLasso', true);
-
   /// Scribbling over ink with the fountain pen erases it.
   final fountainScribbleToErase = _plain('fountainScribbleToErase', false);
 
@@ -629,13 +617,6 @@ class Stows {
 
   /// Notebook cover size on the home screen: 0 small, 1 medium, 2 large.
   final homeCoverSize = _plain('homeCoverSize', 1);
-
-  /// The quick notes board shows on the desk.
-  final homeShowBoard = _plain('homeShowBoard', true);
-
-  /// Folders and notebooks in sections of their own on the desk; off, they
-  /// share one grid.
-  final homeSeparateFolders = _plain('homeSeparateFolders', true);
 
   /// Up to 8 recent searches across all notes, newest first.
   final recentSearches = _plain('recentSearches', <String>[]);

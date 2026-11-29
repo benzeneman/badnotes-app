@@ -23,7 +23,7 @@ Stroke _line(ToolId tool, Offset a, Offset b) =>
       ..addPoints([a, b]);
 
 void main() {
-  test('pens go over a highlighter, whether written before or after it', () {
+  test('ink written after a highlighter goes over it, before it under', () {
     final first = _line(
       .fountainPen,
       const Offset(100, 100),
@@ -50,10 +50,10 @@ void main() {
       marker,
       second,
     ], const Size(1000, 1400));
-    // far away from any highlighter: in the first layer
-    expect(bands[0], [far]);
+    // far away from any highlighter: with the first ink
+    expect(bands[0], [first, far]);
     expect(bands[1], [marker]);
-    expect(bands[2], [first, second]);
+    expect(bands[2], [second]);
   });
 
   test('with no highlighter, all ink is in one image', () {
@@ -65,7 +65,7 @@ void main() {
     ]);
   });
 
-  test('a pen from before strokes kept their order goes over too', () {
+  test('ink from before strokes kept their order stays under', () {
     final old = _line(
       .fountainPen,
       const Offset(100, 100),
@@ -80,8 +80,8 @@ void main() {
       marker,
       old,
     ], const Size(1000, 1400));
+    expect(bands[0], [old]);
     expect(bands[1], [marker]);
-    expect(bands[2], [old]);
   });
 
   test('a newer highlighter stays after an older one, whatever its colour', () {

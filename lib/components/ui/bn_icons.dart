@@ -1,5 +1,4 @@
 import 'package:flutter/widgets.dart';
-import 'package:sbn/tool_id.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_drawing/path_drawing.dart';
 
@@ -101,22 +100,6 @@ abstract final class BnToolIcons {
 
   /// A ring; the dock puts a red dot in it.
   static const laser = 'M5 12a7 7 0 1 0 14 0a7 7 0 1 0-14 0';
-
-  /// The icon of the tool [id].
-  static String of(ToolId id) => switch (id) {
-    .fountainPen => fountain,
-    .ballpointPen => ballpoint,
-    .brushPen => brush,
-    .calligraphyPen => calligraphy,
-    .highlighter => highlighter,
-    .pencil => pencil,
-    .shapePen => drawShapes,
-    .tape => tape,
-    .eraser => eraser,
-    .select => lasso,
-    .laserPointer => laser,
-    .textEditing => pen,
-  };
   static const logo = 'M5 19l3.5-1L19 7.5 16.5 5 6 15.5z';
 }
 

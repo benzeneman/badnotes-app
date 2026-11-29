@@ -6,7 +6,6 @@ import 'package:flutter_quill/flutter_quill.dart';
 import 'package:badnotes/components/canvas/_canvas_background_painter.dart';
 import 'package:badnotes/components/canvas/_canvas_painter.dart';
 import 'package:badnotes/components/canvas/_ink_cache.dart';
-import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/canvas/canvas_image.dart';
 import 'package:badnotes/components/canvas/image/editor_image.dart';
@@ -25,19 +24,11 @@ class InkPixelScale extends InheritedWidget {
     super.key,
     required this.pixelScale,
     required this.invertsInk,
-    this.zoom = 1,
     required super.child,
   });
 
   final double? pixelScale;
   final bool invertsInk;
-
-  /// The view's zoom the page was built at, 1 being 100%.
-  final double zoom;
-
-  /// See [zoom]; 1 when not known.
-  static double zoomOf(BuildContext context) =>
-      context.dependOnInheritedWidgetOfExactType<InkPixelScale>()?.zoom ?? 1;
 
   /// null when not on screen, as in exports, which want full detail.
   static double? of(BuildContext context) =>
@@ -50,9 +41,7 @@ class InkPixelScale extends InheritedWidget {
 
   @override
   bool updateShouldNotify(InkPixelScale oldWidget) =>
-      pixelScale != oldWidget.pixelScale ||
-      invertsInk != oldWidget.invertsInk ||
-      zoom != oldWidget.zoom;
+      pixelScale != oldWidget.pixelScale || invertsInk != oldWidget.invertsInk;
 }
 
 /// Draws one page at its own size, layer on layer: the paper and its ruling,
@@ -333,10 +322,6 @@ class _InnerCanvasState extends State<InnerCanvas>
       InkCache.erasing,
       // sharp again once a zoom stops, see [InkCache.images]
       InkCache.moving,
-      // drawn as it is while two fingers zoom
-      InkCache.pinchZoom,
-      // a zoom benchmark's switches changed
-      BenchFlags.changed,
       // pieces the eraser cut, drawn properly once their outlines are ready
       outlinesReady,
     ]);
@@ -382,7 +367,6 @@ class _InnerCanvasState extends State<InnerCanvas>
     return InkPixelScale(
       pixelScale: widget.pixelScale,
       invertsInk: invert,
-      zoom: widget.currentScale,
       child: RepaintBoundary(
         child: ClipRect(
           child: DeferredPointerHandler(

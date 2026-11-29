@@ -8,14 +8,12 @@ import 'package:path_drawing/path_drawing.dart';
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/components/canvas/_circle_stroke.dart';
 import 'package:badnotes/components/canvas/_ink_cache.dart';
-import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/components/canvas/_rectangle_stroke.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/canvas/shape_style.dart';
 import 'package:badnotes/components/canvas/image/editor_image.dart';
 import 'package:badnotes/data/editor/page.dart';
 import 'package:badnotes/data/extensions/color_extensions.dart';
-import 'package:badnotes/data/prefs.dart';
 import 'package:badnotes/data/tools/eraser.dart';
 import 'package:badnotes/data/tools/laser_pointer.dart';
 import 'package:badnotes/data/tools/pen.dart';
@@ -147,7 +145,7 @@ class CanvasPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (paintInk) _paintInkWhileZooming(canvas, size);
+    if (paintInk) _paintInk(canvas, size);
     if (!paintOverlays) return;
     for (final stroke in laserStrokes) _drawLaserStroke(canvas, stroke);
     // the stroke being drawn lives in [CurrentStrokePainter] so finished
@@ -157,147 +155,6 @@ class CanvasPainter extends CustomPainter {
     }
     _drawPageIndicator(canvas, size);
     _drawSearchHighlights(canvas, size);
-  }
-
-  /// Where the ink is drawn as it is, while [_paintInkWhileZooming] does.
-  static Rect? _directArea;
-
-  /// Set while [_pinchPicture] draws: the whole page from its images, not
-  /// only the tiles on screen (zoomed out, the rest would show empty).
-  static var _wholePage = false;
-
-  /// The ink, and while two fingers zoom ([InkCache.pinchZoom]) the ink on
-  /// and around the screen as it is, not from [InkCache]'s images. The page
-  /// isn't painted again during a pinch, only shown bigger or smaller: an
-  /// image made for the zoom the pinch began at was stretched, blurry, but
-  /// the strokes themselves (triangles, see [Stroke.inkVertices]) are drawn
-  /// sharp at whatever zoom they're shown. The rest of the page, which only
-  /// comes into view zoomed out, is still drawn from the images, shrunk.
-  void _paintInkWhileZooming(Canvas canvas, Size size) {
-    if (BenchFlags.noInk) return;
-    final cache = inkCache;
-    if (cache != null) {
-      if (BenchFlags.noPinchPicture) {
-        cache.dropPinchImage();
-      } else if (InkCache.pinchZoom.value) {
-        // Pinching: the page as one picture, made as the pinch began (or
-        // kept from the last one while the ink is the same), shown bigger or
-        // smaller. Measured with the zoom benchmark on the tablet: drawing
-        // the ink on every frame of a pinch took 60-78 ms of raster a frame
-        // on a page of thick ink, one picture 14 ms. Sharp once fingers lift.
-        final image =
-            _reusedPinchPicture(cache) ?? _newPinchPicture(cache, size);
-        if (image != null) {
-          canvas.drawImageRect(
-            image,
-            Rect.fromLTWH(
-              0,
-              0,
-              image.width.toDouble(),
-              image.height.toDouble(),
-            ),
-            Offset.zero & size,
-            Paint()..filterQuality = BenchFlags.lowFilter ? .low : .medium,
-          );
-          return;
-        }
-      }
-    }
-    final visible = page.visibleArea.value;
-    Rect? area;
-    if (cache != null && InkCache.pinchZoom.value && visible != null) {
-      // room to zoom out to half and move about without painting again
-      area = visible
-          .inflate(max(visible.width, visible.height) / 2)
-          .intersect(Offset.zero & size);
-      if (area.isEmpty || !_quickToDraw(area)) area = null;
-    }
-    cache?.sharpArea = area;
-    if (area == null) return _paintInk(canvas, size);
-    if (area != Offset.zero & size) {
-      canvas.save();
-      canvas.clipRect(area, clipOp: ui.ClipOp.difference);
-      _paintInk(canvas, size);
-      canvas.restore();
-    }
-    canvas.save();
-    canvas.clipRect(area);
-    _directArea = area;
-    try {
-      _paintInk(canvas, size);
-    } finally {
-      _directArea = null;
-      canvas.restore();
-    }
-  }
-
-  /// What the ink on this page is, cheaply: the strokes (each changes its
-  /// version when changed), pictures and typed text, and how it's drawn.
-  Object _inkSignature(Size size) => Object.hash(
-    Object.hashAll([
-      for (final stroke in strokes) Object.hash(stroke, stroke.version),
-    ]),
-    page.images.length,
-    page.quill.controller.document.length,
-    invert,
-    onlyLayer,
-    tier,
-    onFrontImages,
-    size,
-    BenchFlags.pinchMegapixels,
-  );
-
-  /// [InkCache.pinchImage], if it still shows the ink as it is.
-  ui.Image? _reusedPinchPicture(InkCache cache) {
-    final image = cache.pinchImage;
-    if (image == null) return null;
-    if (cache.pinchImageOf != _inkSignature(page.size)) {
-      cache.dropPinchImage();
-      return null;
-    }
-    return image;
-  }
-
-  ui.Image? _newPinchPicture(InkCache cache, Size size) {
-    final image = _pinchPicture(size);
-    if (image != null) {
-      cache.pinchImage = image;
-      cache.pinchImageOf = _inkSignature(size);
-    }
-    return image;
-  }
-
-  /// The ink as it's shown now, as one picture of at most about 4 million
-  /// pixels, for [InkCache.pinchImage]; null for a page too big for one to be
-  /// any use (a whiteboard) or with nothing to show yet.
-  ui.Image? _pinchPicture(Size size) {
-    if (size.isEmpty || size.width * size.height > 50000000) return null;
-    // no images of the page yet: it would come out empty; drawn as before
-    if (!(inkCache?.hasImages(onlyLayer) ?? false)) return null;
-    final shown = pixelScale ?? 1;
-    final scale = min(
-      shown,
-      min(
-        sqrt(BenchFlags.pinchMegapixels * 1e6 / (size.width * size.height)),
-        InkCache.maxSide / max(size.width, size.height),
-      ),
-    );
-    if (!scale.isFinite || scale <= 0) return null;
-    final width = (size.width * scale).ceil(), height = (size.height * scale).ceil();
-    final recorder = ui.PictureRecorder();
-    final canvas = Canvas(recorder)..scale(scale);
-    _wholePage = true;
-    try {
-      _paintInk(canvas, size);
-    } finally {
-      _wholePage = false;
-    }
-    final picture = recorder.endRecording();
-    try {
-      return picture.toImageSync(width, height);
-    } finally {
-      picture.dispose();
-    }
   }
 
   void _drawSearchHighlights(Canvas canvas, Size size) {
@@ -402,8 +259,7 @@ class CanvasPainter extends CustomPainter {
     }
 
     final selected = currentSelection?.strokes;
-    final direct = _directArea;
-    final cache = direct == null ? inkCache : null;
+    final cache = inkCache;
     // Selected ink is tinted and moves on every frame of a drag: the rest
     // stays in the images, and the selection is drawn over them.
     final selectedSet = selected == null || selected.isEmpty
@@ -426,8 +282,7 @@ class CanvasPainter extends CustomPainter {
       for (final stroke in strokes)
         if (_isShown(stroke) &&
             !apart.contains(stroke) &&
-            !(selectedSet?.contains(stroke) ?? false) &&
-            (direct == null || InkCache.strokeArea(stroke).overlaps(direct)))
+            !(selectedSet?.contains(stroke) ?? false))
           stroke,
     ], page.size);
     // the first three layers are kept as images; any more (pen and
@@ -477,7 +332,6 @@ class CanvasPainter extends CustomPainter {
     if (cache != null && scale != null && scale.isFinite && scale > 0) {
       final tooBig = !cache.canHold(page.size, scale);
       if (visible != null &&
-          !_wholePage &&
           (tooBig ||
               cache.stretched(onlyLayer, scale) ||
               // scrolled into view zoomed in: tiles, over a small image of
@@ -526,7 +380,7 @@ class CanvasPainter extends CustomPainter {
           canvas.restore();
           return;
         }
-      } else if (!_wholePage) {
+      } else {
         cache.wholePages();
       }
       if (tooBig && (InkCache.moving.value || tiles != null)) {
@@ -745,13 +599,6 @@ class CanvasPainter extends CustomPainter {
   /// layer on top there. So whatever is drawn later is on top, however
   /// often pen and highlighter take turns.
   ///
-  /// Except pens ([isPen]): they always go over the highlighter on them,
-  /// even one drawn later, so highlighting over writing doesn't wash it out
-  /// (a highlighter laid over a pen made it pale). As with a multiply blend,
-  /// the writing stays dark; a real multiply blend made every frame slow.
-  /// Pens are placed after everything else, each just over the top layer
-  /// where it is; pens away from any highlighter stay in the first layer.
-  ///
   /// Worked out on a coarse grid, oldest first, so it stays quick on a full
   /// page, and adding a stroke never moves the ones before it.
   @visibleForTesting
@@ -778,13 +625,8 @@ class CanvasPainter extends CustomPainter {
     final rows = max(1, (area.height / cell).ceil());
     // the top layer on each square, -1 for none
     final top = List.filled(columns * rows, -1);
-    final pens = <Stroke>[];
     for (final stroke in ordered) {
       final highlighter = stroke.toolId == .highlighter;
-      if (isPen(stroke)) {
-        pens.add(stroke);
-        continue;
-      }
       final bounds = stroke.bounds.inflate(stroke.options.size / 2);
       if (!bounds.isFinite) {
         bands[0].add(stroke);
@@ -819,45 +661,8 @@ class CanvasPainter extends CustomPainter {
         }
       }
     }
-    // pens last, over whatever is on them; they don't raise the layers for
-    // each other, so writing stays in as few layers as it can
-    for (final stroke in pens) {
-      final bounds = stroke.bounds.inflate(stroke.options.size / 2);
-      var base = -1;
-      if (bounds.isFinite) {
-        final x0 = ((bounds.left - area.left) / cell).floor().clamp(0, columns - 1);
-        final y0 = ((bounds.top - area.top) / cell).floor().clamp(0, rows - 1);
-        final x1 = ((bounds.right - area.left) / cell).floor().clamp(0, columns - 1);
-        final y1 = ((bounds.bottom - area.top) / cell).floor().clamp(0, rows - 1);
-        for (int y = y0; y <= y1; y++) {
-          for (int x = x0; x <= x1; x++) {
-            base = max(base, top[y * columns + x]);
-          }
-        }
-      }
-      final band = base < 0 ? 0 : (base.isEven ? base : base + 1);
-      while (bands.length <= band) {
-        bands.add([]);
-      }
-      bands[band].add(stroke);
-    }
-    // within a layer, in the order drawn: a filled shape drawn over writing
-    // still covers it
-    if (pens.isNotEmpty) {
-      final order = {for (final (i, stroke) in ordered.indexed) stroke: i};
-      for (final band in bands) {
-        band.sort((a, b) => order[a]!.compareTo(order[b]!));
-      }
-    }
     return bands;
   }
-
-  /// Pens, which highlighter never goes over ([inkBands]): not pencil,
-  /// shapes or tape.
-  static bool isPen(Stroke stroke) => switch (stroke.toolId) {
-    .fountainPen || .ballpointPen || .calligraphyPen || .brushPen => true,
-    _ => false,
-  };
 
   /// Highlighter strokes, over the ink ([_paintInk]), in a layer of their
   /// own over what's on [canvas].
@@ -1883,59 +1688,8 @@ class CurrentStrokePainter extends CanvasPainter {
     for (final stroke in page.replayPartial) {
       _drawCurrentStroke(canvas, stroke);
     }
-    final live = _liveStroke;
-    _drawCurrentStroke(canvas, live);
-    if (live != null && live.toolId == .highlighter) _pensOver(canvas, live);
-    if (live != null && stows.predictPen.value) _drawPredictedTail(canvas, live);
+    _drawCurrentStroke(canvas, _liveStroke);
     _drawEraserRing(canvas);
-  }
-
-  /// The pens under the highlighter being drawn, drawn again over it: once
-  /// it's down they're over it ([CanvasPainter.inkBands]), so while it's
-  /// drawn too, instead of the writing going pale and then dark again the
-  /// moment the pen lifts.
-  void _pensOver(Canvas canvas, Stroke highlighter) {
-    final reach = highlighter.bounds.inflate(highlighter.options.size);
-    final pens = [
-      for (final stroke in page.strokes)
-        if (CanvasPainter.isPen(stroke) &&
-            stroke.layer == highlighter.layer &&
-            _isShown(stroke) &&
-            stroke.bounds.overlaps(reach))
-          stroke,
-    ];
-    if (pens.isEmpty) return;
-    CanvasPainter._drawScale = pixelScale ?? 1000;
-    _drawNonHighlighterStrokes(canvas, pens, live: true);
-  }
-
-  /// A short line where the pen is likely going ([Pen.predictTail]), fading
-  /// out from the ink's end: hides a frame of lag on a fast line, and on a
-  /// turn the wrong guess is faint and gone the next frame.
-  void _drawPredictedTail(Canvas canvas, Stroke stroke) {
-    if (stroke.inkLine != .solid || stroke.length < 2) return;
-    final tail = Pen.predictTail(Pen.recentSamples, zoom: currentScale);
-    if (tail == null) return;
-    final (from, to) = tail;
-    final color = stroke.color.withInversion(invert);
-    // about as wide as the line ends (perfect_freehand's radius)
-    final pressure = Pen.lastPressure ?? 0.5;
-    final width =
-        stroke.options.size *
-        (1 - stroke.options.thinning * (1 - 2 * pressure)).clamp(0.2, 1.0);
-    canvas.drawLine(
-      from,
-      to,
-      Paint()
-        // flat where it starts: a round end over the ink's own would show
-        // darker there on see-through ink
-        ..strokeCap = StrokeCap.butt
-        ..strokeWidth = width
-        ..shader = ui.Gradient.linear(from, to, [
-          color.withValues(alpha: color.a * 0.85),
-          color.withValues(alpha: 0),
-        ]),
-    );
   }
 
   /// A round marker showing what the eraser covers, the same size on screen
