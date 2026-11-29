@@ -2183,6 +2183,8 @@ class _LongStroke {
       <
         ({
           Stroke stroke,
+          Object lineage,
+          int length,
           int version,
           Color color,
           double pixels,
@@ -2216,6 +2218,8 @@ class _LongStroke {
           current.keep(stroke.livePiece(max(current.keptTo - overlap, 0), n))) {
         _done.add((
           stroke: stroke,
+          lineage: stroke.lineage,
+          length: stroke.length,
           version: stroke.version,
           color: current.color,
           pixels: current.pixels,
@@ -2229,8 +2233,14 @@ class _LongStroke {
     }
     if (_done.isEmpty) return null;
     for (final done in _done) {
-      if (identical(done.stroke, stroke)) {
-        return done.version == stroke.version &&
+      // Matched by lineage, not identity: the eraser works on a copy. Holes
+      // (which bump the version) don't change the drawn ink — they're clipped
+      // out by [_withHoles] around this — so only a change to the points
+      // (the length) invalidates the image. Without this the giant stroke of
+      // a filled page was redrawn as its outline, ~100-300 ms a frame, every
+      // frame after erasing and all through a zoom.
+      if (identical(done.lineage, stroke.lineage)) {
+        return done.length == stroke.length &&
                 done.color == color &&
                 done.pixels >= pixels * 0.95
             ? (image: done.image, area: done.area)
