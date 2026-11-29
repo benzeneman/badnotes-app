@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:badnotes/components/home/documents_grid.dart';
 import 'package:flutter/services.dart';
 import 'package:badnotes/data/pro/pro.dart';
 import 'package:badnotes/components/home/delete_note_button.dart';
@@ -309,12 +310,17 @@ class _PreviewCardState extends State<PreviewCard> {
           onLongPress: _onLongPress,
           onSecondaryTap: _showMenu,
           hoverColor: colors.rowHover,
+          // as big as the cover size chosen, as the grid's covers are
           child: SizedBox(
-            height: 64,
+            height: DocumentRowSize.current().rowHeight,
             child: Row(
               children: [
                 const SizedBox(width: 16),
-                SizedBox(width: 34, height: 44, child: _cover(context)),
+                SizedBox(
+                  width: DocumentRowSize.current().width,
+                  height: DocumentRowSize.current().height,
+                  child: _cover(context),
+                ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(

@@ -172,10 +172,7 @@ class CanvasPainter extends CustomPainter {
     final cache = inkCache;
     final visible = page.visibleArea.value;
     Rect? area;
-    if (cache != null &&
-        InkCache.pinchZoom.value &&
-        !InkCache.pinchTooSlow.value &&
-        visible != null) {
+    if (cache != null && InkCache.pinchZoom.value && visible != null) {
       // room to zoom out to half and move about without painting again
       area = visible
           .inflate(max(visible.width, visible.height) / 2)
@@ -410,8 +407,7 @@ class CanvasPainter extends CustomPainter {
         // stretched (blurry) meanwhile. The pens are triangles worked out
         // once, quick for the GPU however many there are.
         final area = visible.inflate(8 / scale);
-        final tooSlow = InkCache.pinchZoom.value && InkCache.pinchTooSlow.value;
-        if (!tooSlow && _quickToDraw(area)) {
+        if (_quickToDraw(area)) {
           canvas.save();
           canvas.clipRect(area);
           drawArea(canvas, scale, area);

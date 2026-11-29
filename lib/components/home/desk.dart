@@ -3,6 +3,7 @@ import 'package:badnotes/data/pro/pro.dart';
 import 'package:badnotes/components/home/cloud_status.dart';
 import 'package:badnotes/components/home/delete_folder_button.dart';
 import 'package:badnotes/components/home/delete_note_button.dart';
+import 'package:badnotes/components/home/documents_grid.dart';
 import 'package:badnotes/components/home/documents_widgets.dart';
 import 'package:badnotes/components/home/home_actions.dart';
 import 'package:badnotes/components/home/home_shell.dart';
@@ -90,25 +91,80 @@ class DeskFolderTile extends HookWidget {
   }
 }
 
-/// A folder sized like a notebook card, for when folders and notebooks share
-/// one grid: a big folder where the cover would be, its name and count
-/// under it. The same tap and long press as [DeskFolderTile].
+/// A folder as a card beside notebooks' covers, its name and count under it
+/// as theirs are, with the same tap and long press as [DeskFolderTile].
+///
+/// [standing] (folders and notebooks in one grid): a folder standing up in a
+/// cover's space, a little wider than the cover and not as tall, on its
+/// bottom so the names line up ([StandingFolder]). Otherwise (the folders'
+/// own grid) a folder lying as usual, as wide as a cover ([FolderGlyph]).
 class DeskFolderCard extends HookWidget {
   const new({
     super.key,
     required this.name,
     required this.path,
     required this.actions,
+    this.standing = true,
   });
 
   final String name, path;
   final FolderActions actions;
+  final bool standing;
+
+  /// How wide a standing folder is, for a cover 1 wide; and how tall.
+  static const standingWidth = 1.08, standingHeight = 1.12;
 
   @override
   Widget build(BuildContext context) {
     final colors = BadNotesColors.of(context);
     final info = useValueListenable(FolderInfos.of(path));
     final style = useValueListenable(FolderStyles.of(path));
+    final Widget art = standing
+        ? AspectRatio(
+            aspectRatio: 3 / 4,
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final w = box.maxWidth * standingWidth;
+                final h = box.maxWidth * standingHeight;
+                return Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Positioned(
+                      left: (box.maxWidth - w) / 2,
+                      top: box.maxHeight - h,
+                      width: w,
+                      height: h,
+                      child: StandingFolder(color: style.shades, icon: style.icon),
+                    ),
+                    Positioned(
+                      top: box.maxHeight - h * (1 - 0.18) + 6,
+                      right: 6 - (w - box.maxWidth) / 2,
+                      child: LockBadge(path: path, size: 20),
+                    ),
+                  ],
+                );
+              },
+            ),
+          )
+        : AspectRatio(
+            aspectRatio: 1 / 0.78,
+            child: LayoutBuilder(
+              builder: (context, box) => Stack(
+                children: [
+                  FolderGlyph(
+                    color: style.shades,
+                    width: box.maxWidth,
+                    icon: style.icon,
+                  ),
+                  Positioned(
+                    top: box.maxHeight * 0.42 + 6,
+                    right: 6,
+                    child: LockBadge(path: path, size: 20),
+                  ),
+                ],
+              ),
+            ),
+          );
     return Builder(
       builder: (context) => GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -128,32 +184,7 @@ class DeskFolderCard extends HookWidget {
                   actions: actions,
                 );
               },
-              child: AspectRatio(
-                aspectRatio: 3 / 4,
-                child: LayoutBuilder(
-                  builder: (context, box) => Stack(
-                    children: [
-                      Align(
-                        alignment: Alignment.bottomCenter,
-                        // as tall as the covers beside it, not 0.78 of
-                        // its width (it looked smaller than a notebook)
-                        child: FolderGlyph(
-                          color: style.shades,
-                          width: box.maxWidth,
-                          height: box.maxHeight * 0.94,
-                          icon: style.icon,
-                        ),
-                      ),
-                      Positioned(
-                        // on the folder's front, not the empty space above
-                        top: box.maxHeight * 0.06 + box.maxWidth * 0.78 * 0.42 + 6,
-                        right: 6,
-                        child: LockBadge(path: path, size: 20),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              child: art,
             ),
             const SizedBox(height: 10),
             Text(
@@ -176,6 +207,172 @@ class DeskFolderCard extends HookWidget {
       ),
     );
   }
+}
+
+/// A folder as a row of the list view, like a notebook's: a small standing
+/// folder as big as the covers in the list, its name and count, and "More".
+class DeskFolderRow extends HookWidget {
+  const new({
+    super.key,
+    required this.name,
+    required this.path,
+    required this.actions,
+  });
+
+  final String name, path;
+  final FolderActions actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = BadNotesColors.of(context);
+    final info = useValueListenable(FolderInfos.of(path));
+    final style = useValueListenable(FolderStyles.of(path));
+    final thumb = DocumentRowSize.current();
+    return Builder(
+      builder: (context) {
+        void menu() =>
+            showFolderMenu(context, name: name, path: path, actions: actions);
+        return Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: () => actions.onTap(name),
+            onLongPress: () {
+              HapticFeedback.mediumImpact();
+              menu();
+            },
+            onSecondaryTap: menu,
+            hoverColor: colors.rowHover,
+            child: SizedBox(
+              height: thumb.rowHeight,
+              child: Row(
+                children: [
+                  const SizedBox(width: 16),
+                  SizedBox(
+                    width: thumb.width,
+                    height: thumb.height,
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: AspectRatio(
+                        aspectRatio: DeskFolderCard.standingWidth /
+                            DeskFolderCard.standingHeight,
+                        child: StandingFolder(color: style.shades, icon: style.icon),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: .center,
+                      crossAxisAlignment: .start,
+                      children: [
+                        Text(
+                          name,
+                          maxLines: 1,
+                          overflow: .ellipsis,
+                          style: BnType.body.copyWith(
+                            color: colors.text,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          info?.itemsLabel ?? '',
+                          maxLines: 1,
+                          style: BnType.caption.copyWith(color: colors.muted),
+                        ),
+                      ],
+                    ),
+                  ),
+                  LockBadge(path: path, size: 18),
+                  BnIconButton(icon: BnIcons.more, tooltip: 'More', onPressed: menu),
+                  const SizedBox(width: 8),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// A folder standing up: its tab, the back, a sheet peeking out and the
+/// front, filling the space it's given ([DeskFolderCard.standing]).
+class StandingFolder extends StatelessWidget {
+  const new({super.key, required this.color, this.icon});
+
+  final BnFolderShades color;
+  final BnFolderIcon? icon;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final w = box.maxWidth, h = box.maxHeight;
+      final r = w * 0.09;
+      return Stack(
+        children: [
+          Positioned(
+            left: w * 0.06,
+            top: 0,
+            width: w * 0.4,
+            height: h * 0.1,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: color.back,
+                borderRadius: BorderRadius.vertical(top: Radius.circular(r * 0.8)),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            top: h * 0.06,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: color.back,
+                borderRadius: BorderRadius.circular(r),
+              ),
+            ),
+          ),
+          Positioned(
+            left: w * 0.07,
+            right: w * 0.07,
+            top: h * 0.1,
+            height: h * 0.3,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: const Color(0xFFFFFFFF),
+                borderRadius: BorderRadius.circular(r * 0.4),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x14000000), blurRadius: 2, offset: Offset(0, 1)),
+                ],
+              ),
+            ),
+          ),
+          Positioned.fill(
+            top: h * 0.18,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: color.front,
+                borderRadius: BorderRadius.circular(r),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x14000000), blurRadius: 6, offset: Offset(0, -2)),
+                ],
+              ),
+              child: icon == null
+                  ? null
+                  : Center(
+                      child: BnPathIcon(
+                        icon!.path,
+                        size: w * 0.28,
+                        color: color.ink,
+                        strokeWidth: 2,
+                      ),
+                    ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
 }
 
 /// A small folder drawn in [color]'s two tones, e.g. beside a folder's title.

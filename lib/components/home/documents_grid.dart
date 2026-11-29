@@ -151,6 +151,16 @@ class DocumentGrid extends StatelessWidget {
   }
 }
 
+/// How big a notebook's or folder's picture is in the list view, and its
+/// row: by the cover size chosen, as the grid's covers are.
+abstract final class DocumentRowSize {
+  static ({double width, double height, double rowHeight}) current() {
+    final width = const [28.0, 38.0, 50.0][stows.homeCoverSize.value.clamp(0, 2)];
+    final height = width * 4 / 3;
+    return (width: width, height: height, rowHeight: height + 20);
+  }
+}
+
 /// A folder or a notebook, for [mixedOrder].
 typedef GridEntry = ({String name, bool isFolder, DateTime? time});
 

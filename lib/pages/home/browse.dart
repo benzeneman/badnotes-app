@@ -827,13 +827,16 @@ class _BrowsePageState extends State<BrowsePage> {
       padding: EdgeInsets.fromLTRB(margin, 0, right, 28),
       sliver: SliverLayoutBuilder(
         builder: (context, constraints) {
-          // as many and as wide as the notebooks' covers under them; as
-          // tall as a folder that wide (104 at 148 wide)
+          // as many and as wide as the notebooks' covers under them, a
+          // folder lying as usual with its name and count under it, as a
+          // notebook's are under its cover
           final (:columns, :tileWidth, :gap) = DocumentGrid.layout(
             context,
             constraints.crossAxisExtent,
           );
-          final tileHeight = (tileWidth * 104 / 148).clamp(84.0, 170.0);
+          final tileHeight =
+              tileWidth * 0.78 + 10 + MediaQuery.textScalerOf(context).scale(40);
+          final list = stows.homeLayout.value == HomeLayout.list;
           // on the desk, one row and "See all"
           final shown = onDesk && folders.length > columns - 1
               ? folders.take(columns - 1).toList()
@@ -850,6 +853,36 @@ class _BrowsePageState extends State<BrowsePage> {
                     onAction: () => setState(() => _allFolders = true),
                   ),
                 ),
+              if (list)
+                // the list view: folders are rows too, as notebooks are
+                DecoratedSliver(
+                  decoration: BoxDecoration(
+                    color: BadNotesColors.of(context).surface,
+                    border: Border.all(
+                      color: BadNotesColors.of(context).hairline,
+                    ),
+                    borderRadius: const BorderRadius.all(
+                      Radius.circular(BnRadius.card),
+                    ),
+                    boxShadow: BnShadows.card,
+                  ),
+                  sliver: SliverList.separated(
+                    itemCount: shown.length,
+                    separatorBuilder: (context, _) => SizedBox(
+                      height: 1,
+                      child: ColoredBox(
+                        color: BadNotesColors.of(context).divider,
+                      ),
+                    ),
+                    itemBuilder: (context, i) => DeskFolderRow(
+                      key: ValueKey(shown[i]),
+                      name: shown[i],
+                      path: '${path ?? ''}/${shown[i]}',
+                      actions: folderActions,
+                    ),
+                  ),
+                )
+              else
               SliverGrid.builder(
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                   crossAxisCount: columns,
@@ -860,17 +893,24 @@ class _BrowsePageState extends State<BrowsePage> {
                 itemCount: count,
                 itemBuilder: (context, i) {
                   if (i == shown.length) {
-                    return BnNewFolderTile(
-                      label: t.home.newFolder.newFolder,
-                      onTap: () => HomeChrome.newMenu.value.newFolder(context),
+                    return Align(
+                      alignment: Alignment.topCenter,
+                      child: AspectRatio(
+                        aspectRatio: 1 / 0.78,
+                        child: BnNewFolderTile(
+                          label: t.home.newFolder.newFolder,
+                          onTap: () =>
+                              HomeChrome.newMenu.value.newFolder(context),
+                        ),
+                      ),
                     );
                   }
-                  return DeskFolderTile(
+                  return DeskFolderCard(
                     key: ValueKey(shown[i]),
                     name: shown[i],
                     path: '${path ?? ''}/${shown[i]}',
                     actions: folderActions,
-                    height: tileHeight,
+                    standing: false,
                   );
                 },
               ),
