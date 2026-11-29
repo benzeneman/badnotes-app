@@ -3443,6 +3443,11 @@ class Stroke {
         .._kept = _kept
         .._keptArea = _keptArea
         .._keptHoles = _keptHoles
+        // the same points: the triangles stand, so the eraser's copy (for
+        // undo) of a long scribble doesn't tessellate it again from scratch
+        // (~100-200 ms a copy, every move of the eraser on a filled page)
+        .._tri = _tri
+        .._inkVertices = _inkVertices
         ..flatEnds = flatEnds
         ..speedInk = speedInk
         ..nib2 = nib2
