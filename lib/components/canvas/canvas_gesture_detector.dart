@@ -15,6 +15,7 @@ import 'package:badnotes/components/canvas/_ink_cache.dart';
 import 'package:badnotes/components/canvas/finger_taps.dart';
 import 'package:badnotes/components/canvas/interactive_canvas.dart';
 import 'package:badnotes/components/canvas/palm_rejection.dart';
+import 'package:badnotes/components/canvas/zoom_bench.dart';
 import 'package:badnotes/data/editor/page.dart';
 import 'package:badnotes/data/extensions/change_notifier_extensions.dart';
 import 'package:badnotes/data/extensions/matrix4_extensions.dart';
@@ -494,8 +495,36 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     }
   }
 
+  /// The fingers lifted (or [ZoomBench]'s pinch ended).
+  void _interactionEnded(ScaleEndDetails details) {
+    InkCache.pinchZoom.value = false;
+    widget.onInteractionEnd?.call(details);
+    _releaseOverscroll();
+    _settle();
+    // pick up the new zoom level once, not every frame
+    _builtScale = widget._transformationController.value.approxScale;
+    if (_pageCache.isNotEmpty) setState(_pageCache.clear);
+  }
+
+  /// A pinch the app plays itself, to measure zoom on the device (lag
+  /// builds only).
+  late final _zoomBench = ZoomBench(
+    controller: widget._transformationController,
+    viewport: () => Size(containerBounds.maxWidth, containerBounds.maxHeight),
+    begin: () {
+      InteractiveCanvasViewer.fingersDown = true;
+      InteractiveCanvasViewer.pinching = true;
+    },
+    end: () {
+      InteractiveCanvasViewer.pinching = false;
+      InteractiveCanvasViewer.fingersDown = false;
+      if (mounted) _interactionEnded(ScaleEndDetails());
+    },
+  );
+
   @override
   void initState() {
+    if (LagRecorder.enabled) _zoomBench.start();
     // placed before listening, so opening at a page isn't "corrected"
     setInitialTransform();
     widget._transformationController.addListener(onTransformChanged);
@@ -1053,16 +1082,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                   topOverscroll: widget.onPullPastFirstPage == null
                       ? null
                       : _topOverscroll,
-                  onInteractionEnd: (details) {
-                    InkCache.pinchZoom.value = false;
-                    widget.onInteractionEnd?.call(details);
-                    _releaseOverscroll();
-                    _settle();
-                    // pick up the new zoom level once, not every frame
-                    _builtScale =
-                        widget._transformationController.value.approxScale;
-                    if (_pageCache.isNotEmpty) setState(_pageCache.clear);
-                  },
+                  onInteractionEnd: _interactionEnded,
                   onDrawStart: widget.onDrawStart,
                   onDrawUpdate: widget.onDrawUpdate,
                   onDrawEnd: widget.onDrawEnd,
@@ -1190,6 +1210,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   @override
   void dispose() {
+    _zoomBench.dispose();
     _sharpenTimer?.cancel();
     InkCache.pinchZoom.value = false;
     CanvasTransformCache.add(
