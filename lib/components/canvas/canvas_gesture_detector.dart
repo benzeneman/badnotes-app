@@ -611,8 +611,9 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   /// Corrects the transform if it's out of bounds: a page narrower than the
   /// screen is kept in the middle, a wider one can't be scrolled past its
-  /// edges. Not while two fingers zoom: the page follows them then, and is
-  /// moved into view smoothly when they lift ([_settle]).
+  /// edges. Also while two fingers zoom: the page went past the screen's edge
+  /// with them and slid back in over 150 ms once they lifted, in steps, as
+  /// the pages were built again and sharpened then (owner's video).
   void onTransformChanged() {
     InkCache.markMoving();
     final zoom = widget._transformationController.value.approxScale;
@@ -629,13 +630,16 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     // mid-pinch: the zoom jumped back to 100%, then to the fingers' zoom on
     // their next move, 100% -> 200% -> 100% -> 250%. The fingers have it.
     _snapZoomTimer?.cancel();
-    if (InteractiveCanvasViewer.pinching || _settling) return;
+    if (_settling) return;
     final scale = widget._transformationController.value.approxScale;
 
     // a zoom that ends up just off 100% goes to exactly 100% a moment later;
     // within 0.001 of it is rounding, not a real difference
     final diffFrom1 = (scale - 1).abs();
-    if (zoomLockedValue == null && diffFrom1 < 0.03 && diffFrom1 > 0.001) {
+    if (!InteractiveCanvasViewer.pinching &&
+        zoomLockedValue == null &&
+        diffFrom1 < 0.03 &&
+        diffFrom1 > 0.001) {
       _snapZoomTimer = Timer(const Duration(milliseconds: 200), () {
         if (!InteractiveCanvasViewer.fingersDown) resetZoom();
       });
