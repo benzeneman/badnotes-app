@@ -3066,25 +3066,66 @@ class Stroke {
         sqrDistanceToSegment(a, p, q) <= r2 ||
         sqrDistanceToSegment(b, p, q) <= r2;
 
-    // runs of points the eraser left: [start, end)
-    final runs = <(int, int)>[];
-    var start = -1;
+    // Runs of points the eraser left, each point with where it is in this
+    // stroke (-1 for one added where the eraser crossed between two
+    // points, far apart: a long straight line, or zoomed in) and its width.
+    final widths = nib2 && toolId == .fountainPen ? nibPressures : null;
+    _CutPoint entryAt(int i) => (src: i, point: points[i], width: widths?[i]);
+    _CutPoint between(int i, double t) {
+      final p = points[i - 1], q = points[i];
+      return (
+        src: -1,
+        point: PointVector(
+          p.x + (q.x - p.x) * t,
+          p.y + (q.y - p.y) * t,
+          p.pressure == null || q.pressure == null
+              ? q.pressure
+              : p.pressure! + (q.pressure! - p.pressure!) * t,
+        ),
+        width: widths == null
+            ? null
+            : widths[i - 1] + (widths[i] - widths[i - 1]) * t,
+      );
+    }
+
+    final runs = <List<_CutPoint>>[];
+    List<_CutPoint>? run;
     for (int i = 0; i < n; i++) {
       if (under(i)) {
-        if (start >= 0) runs.add((start, i));
-        start = -1;
+        if (run != null) runs.add(run);
+        run = null;
         continue;
       }
-      // the eraser between two points it left (far apart, zoomed in)
-      if (start >= 0 && crosses(at(i - 1), at(i))) {
-        runs.add((start, i));
-        start = i;
+      if (run != null && crosses(at(i - 1), at(i))) {
+        // where the line goes under the eraser and comes out again
+        final p = at(i - 1), q = at(i);
+        var tIn = 0.5, tOut = 0.5;
+        const samples = 32;
+        for (int k = 1; k < samples; k++) {
+          final t = k / samples;
+          if (sqrDistanceToSegment(Offset.lerp(p, q, t)!, a, b) <= r2) {
+            tIn = (k - 1) / samples;
+            break;
+          }
+        }
+        for (int k = samples - 1; k > 0; k--) {
+          final t = k / samples;
+          if (sqrDistanceToSegment(Offset.lerp(p, q, t)!, a, b) <= r2) {
+            tOut = (k + 1) / samples;
+            break;
+          }
+        }
+        runs.add([...run, between(i, tIn)]);
+        run = [between(i, tOut), entryAt(i)];
         continue;
       }
-      if (start < 0) start = i;
+      (run ??= []).add(entryAt(i));
     }
-    if (start >= 0) runs.add((start, n));
-    final cut = runs.length != 1 || runs.single != (0, n);
+    if (run != null) runs.add(run);
+    final cut =
+        runs.length != 1 ||
+        runs.single.length != n ||
+        runs.single.any((e) => e.src < 0);
 
     // the eraser's round holes along its way
     final steps = max(1, ((b - a).distance / (radius * 0.5)).ceil());
@@ -3121,8 +3162,11 @@ class Stroke {
     final cutEnd = StrokeEndOptions.end(cap: true, taperEnabled: false);
     final cutStart = StrokeEndOptions.start(cap: true, taperEnabled: false);
     final made = <Stroke>[];
-    for (final (from, to) in runs) {
-      if (to - from < 2) continue;
+    for (final entries in runs) {
+      if (entries.length < 2) continue;
+      final first = entries.first, last = entries.last;
+      final opensStart = first.src != 0;
+      final opensEnd = last.src != n - 1;
       final piece =
           Stroke(
               color: color,
@@ -3130,8 +3174,8 @@ class Stroke {
               // a round end where the eraser cut, not the pen's taper (saved)
               options: options.copyWith(
                 isComplete: true,
-                start: from > 0 ? cutStart : null,
-                end: to < n ? cutEnd : null,
+                start: opensStart ? cutStart : null,
+                end: opensEnd ? cutEnd : null,
               ),
               pageIndex: pageIndex,
               page: page,
@@ -3149,31 +3193,34 @@ class Stroke {
             ..flatEnds = flatEnds
             ..drawOrder = drawOrder
             .._lineage = _lineage
-            ..points.addAll(points.sublist(from, to));
+            ..points.addAll([for (final e in entries) e.point]);
       // drawn as this stroke's line there, as a live piece is
-      piece._openStart = from > 0;
-      piece._openEnd = to < n;
-      if (nib2 && toolId == .fountainPen) {
-        piece._widthsGiven = nibPressures.sublist(from, to);
+      piece._openStart = opensStart;
+      piece._openEnd = opensEnd;
+      if (widths != null) {
+        piece._widthsGiven = [for (final e in entries) e.width!];
       }
-      if (from > 0 && n >= 3) {
-        piece._steadyFrom = _steadiedOffsets(bySpeed: true)[from];
+      final firstKept = entries.firstWhere((e) => e.src >= 0).src;
+      if (opensStart && n >= 3 && first.src >= 0) {
+        piece._steadyFrom = _steadiedOffsets(bySpeed: true)[firstKept];
       }
       // the ink left at each cut, trimmed to the eraser's edge
-      if (from > 0) {
-        for (final h in holesNear(at(from))) {
+      final firstAt = Offset(first.point.x, first.point.y);
+      final lastAt = Offset(last.point.x, last.point.y);
+      if (opensStart) {
+        for (final h in holesNear(firstAt)) {
           piece.addHole(h.center, h.radius);
         }
       }
-      if (to < n) {
-        for (final h in holesNear(at(to - 1))) {
+      if (opensEnd) {
+        for (final h in holesNear(lastAt)) {
           piece.addHole(h.center, h.radius);
         }
       }
       if (piece.erasedAway) continue;
       piece._cutFrom = (
         parent: this,
-        src: Int32List.fromList([for (int i = from; i < to; i++) i]),
+        src: Int32List.fromList([for (final e in entries) e.src]),
       );
       made.add(piece);
     }
@@ -3436,3 +3483,7 @@ typedef _Triangles = ({
   Int32List stepAt,
   Int32List stepSrc,
 });
+
+/// A point of a stroke the eraser left: where it is in the stroke (-1 for
+/// one added at a cut), and its width.
+typedef _CutPoint = ({int src, PointVector point, double? width});
