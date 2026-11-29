@@ -3022,7 +3022,15 @@ class EditorState extends State<Editor> {
         only: (stroke) => page.isLayerEditable(stroke.layer),
       );
       page.eraserRing = position;
-      page.eraseLine?.lineTo(position.dx, position.dy);
+      if (page.eraseLine case final line?) {
+        line.lineTo(position.dx, position.dy);
+        // as wide as the pen strokes it cut go: their middle lines in
+        // reach, all of their width (see [Stroke.eraseAlong])
+        page.eraseRadius =
+            Eraser.screenRadius /
+                max(_transformationController.value.approxScale, 0.05) +
+            (currentTool as Eraser).cutSize * 0.75;
+      }
       page.currentStrokeTick.value++;
       // the ring is on its own layer: the ink only repaints if it changed
       if (erased) {
