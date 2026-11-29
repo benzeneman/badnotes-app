@@ -190,6 +190,7 @@ class Editor extends StatefulWidget {
   /// Set when this editor is beside another one: closes it.
   final Future<void> Function()? onClosePane;
 
+
   /// A whiteboard: one blank sheet going every way, instead of pages.
   final bool board;
 
@@ -205,7 +206,9 @@ class Editor extends StatefulWidget {
 
   /// Paths the app keeps for itself (such as the quick whiteboard), which
   /// file lists leave out.
-  static final _hiddenPaths = [RegExp(RegExp.escape(Whiteboard.filePath))];
+  static final _hiddenPaths = [
+    RegExp(RegExp.escape(Whiteboard.filePath)),
+  ];
 
   /// Whether [path] is one of the app's own files rather than a note the
   /// user made.
@@ -263,10 +266,9 @@ class EditorState extends State<Editor> {
 
   /// The shared tool object for [id].
   static Tool _toolFor(ToolId id) => switch (id) {
-    .fountainPen =>
-      (Pen.currentPen.toolId == id
-          ? Pen.currentPen
-          : Pen.currentPen = Pen.fountainPen()),
+    .fountainPen => (Pen.currentPen.toolId == id
+        ? Pen.currentPen
+        : Pen.currentPen = Pen.fountainPen()),
     .ballpointPen => Pen.currentBallpointPen,
     .calligraphyPen => Pen.currentCalligraphyPen,
     .brushPen => Pen.currentBrushPen,
@@ -547,14 +549,16 @@ class EditorState extends State<Editor> {
     LagRecorder.doing('open note', lasts: const Duration(seconds: 4));
     final opening = Stopwatch()..start();
     // read the note while the page slides in, then show it
-    final loading = LagRecorder.span('open note: start reading', () async {
-      if (Editor.waitForClosing)
-        await Editor.closing[filePath]?.timeout(
+    final loading = LagRecorder.span(
+      'open note: start reading',
+      () async {
+        if (Editor.waitForClosing) await Editor.closing[filePath]?.timeout(
           const Duration(seconds: 10),
           onTimeout: () {},
         );
-      return EditorCoreInfo.loadFromFilePath(filePath);
-    });
+        return EditorCoreInfo.loadFromFilePath(filePath);
+      },
+    );
     await _openAnimationDone();
     final loaded = await loading;
     // left before it loaded
@@ -570,9 +574,8 @@ class EditorState extends State<Editor> {
     Editor.openNotes.add(loaded.filePath);
     unawaited(
       NoteVersions.list(filePath).then(
-        (versions) => _lastKeptVersion = versions.isEmpty
-            ? DateTime(2000)
-            : versions.first.time,
+        (versions) => _lastKeptVersion =
+            versions.isEmpty ? DateTime(2000) : versions.first.time,
         onError: (_) => _lastKeptVersion = null,
       ),
     );
@@ -947,10 +950,8 @@ class EditorState extends State<Editor> {
   /// Renames a whiteboard; the open one as its title does.
   Future<void> _renameBoard(String path) async {
     if (path != coreInfo.filePath) {
-      return RenameNoteButton(
-        existingPath: path,
-        unselectNotes: () {},
-      ).open(context);
+      return RenameNoteButton(existingPath: path, unselectNotes: () {})
+          .open(context);
     }
     final name = TextEditingController(text: coreInfo.fileName);
     final ok = await showAppleDialog<bool>(
@@ -1022,49 +1023,50 @@ class EditorState extends State<Editor> {
 
   /// The whiteboard's PNG: everything on it, shown whole for a moment and
   /// taken from the screen.
-  Future<void> _exportBoardPng(BuildContext context, {bool share = false}) =>
-      ExportProgress.run(context, 'Making PNG…', () async {
-        final view =
-            _screenshotBoundaryKey.currentContext?.findRenderObject()
-                as RenderRepaintBoundary?;
-        final content = boardContent(coreInfo.pages.first);
-        if (view == null || content == null) return;
-        final before = _transformationController.value.clone();
-        _fitBoard();
-        // two frames: the ink is drawn again at the new zoom
-        await WidgetsBinding.instance.endOfFrame;
-        await WidgetsBinding.instance.endOfFrame;
-        if (!mounted) return;
-        try {
-          final pageBox = coreInfo.pages.first.renderBox!;
-          final area = content.inflate(20);
-          final local = Rect.fromPoints(
-            view.globalToLocal(pageBox.localToGlobal(area.topLeft)),
-            view.globalToLocal(pageBox.localToGlobal(area.bottomRight)),
-          ).intersect(Offset.zero & view.size);
-          // ignore: invalid_use_of_protected_member
-          final layer = view.layer! as OffsetLayer;
-          final image = await layer.toImage(
-            local,
-            pixelRatio: MediaQuery.devicePixelRatioOf(this.context) * 1.5,
-          );
-          final png = await image.toByteData(format: .png);
-          image.dispose();
-          _transformationController.value = before;
-          if (png == null || !context.mounted) return;
-          final ok = await FileManager.exportFile(
-            '${coreInfo.fileName}.png',
-            png.buffer.asUint8List(),
-            isImage: true,
-            share: share,
-            context: context,
-          );
-          if (mounted && !share) _pngSaved(ok);
-        } catch (e, st) {
-          _transformationController.value = before;
-          log.severe('Failed to export the board as PNG', e, st);
-        }
-      });
+  Future<void> _exportBoardPng(
+    BuildContext context, {
+    bool share = false,
+  }) => ExportProgress.run(context, 'Making PNG…', () async {
+    final view = _screenshotBoundaryKey.currentContext?.findRenderObject()
+        as RenderRepaintBoundary?;
+    final content = boardContent(coreInfo.pages.first);
+    if (view == null || content == null) return;
+    final before = _transformationController.value.clone();
+    _fitBoard();
+    // two frames: the ink is drawn again at the new zoom
+    await WidgetsBinding.instance.endOfFrame;
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    try {
+      final pageBox = coreInfo.pages.first.renderBox!;
+      final area = content.inflate(20);
+      final local = Rect.fromPoints(
+        view.globalToLocal(pageBox.localToGlobal(area.topLeft)),
+        view.globalToLocal(pageBox.localToGlobal(area.bottomRight)),
+      ).intersect(Offset.zero & view.size);
+      // ignore: invalid_use_of_protected_member
+      final layer = view.layer! as OffsetLayer;
+      final image = await layer.toImage(
+        local,
+        pixelRatio: MediaQuery.devicePixelRatioOf(this.context) * 1.5,
+      );
+      final png = await image.toByteData(format: .png);
+      image.dispose();
+      _transformationController.value = before;
+      if (png == null || !context.mounted) return;
+      final ok = await FileManager.exportFile(
+        '${coreInfo.fileName}.png',
+        png.buffer.asUint8List(),
+        isImage: true,
+        share: share,
+        context: context,
+      );
+      if (mounted && !share) _pngSaved(ok);
+    } catch (e, st) {
+      _transformationController.value = before;
+      log.severe('Failed to export the board as PNG', e, st);
+    }
+  });
 
   /// Changes the board's paper or color, which isn't in the undo history.
   void _changeBoard(void Function(EditorPage sheet) change) {
@@ -1084,9 +1086,10 @@ class EditorState extends State<Editor> {
 
     final undoKeys = _ctrlZ = ctrlWith(const [], LogicalKeyboardKey.keyZ);
     final redoKeys = _ctrlY = ctrlWith(const [], LogicalKeyboardKey.keyY);
-    final redoKeysToo = _ctrlShiftZ = ctrlWith([
-      KeyCode.shift,
-    ], LogicalKeyboardKey.keyZ);
+    final redoKeysToo = _ctrlShiftZ = ctrlWith(
+      [KeyCode.shift],
+      LogicalKeyboardKey.keyZ,
+    );
     Keybinder.bind(undoKeys, () => _unlessTyping(undo));
     Keybinder.bind(redoKeys, () => _unlessTyping(redo));
     Keybinder.bind(redoKeysToo, () => _unlessTyping(redo));
@@ -2085,12 +2088,13 @@ class EditorState extends State<Editor> {
       if (y > target) {
         final translation = _transformationController.value.getTranslation();
         _viewBeforeTextBox = _transformationController.value.clone();
-        final lifted = _viewLiftedForTextBox =
-            _transformationController.value.clone()..setTranslationRaw(
-              translation.x,
-              translation.y - (y - target),
-              translation.z,
-            );
+        final lifted = _viewLiftedForTextBox = _transformationController.value
+            .clone()
+          ..setTranslationRaw(
+            translation.x,
+            translation.y - (y - target),
+            translation.z,
+          );
         CanvasGestureDetector.glideTo(_transformationController, lifted);
       }
     }
@@ -2779,15 +2783,9 @@ class EditorState extends State<Editor> {
     final box = held.bounds;
     final minSide = 3 * held.options.size;
     if (box.width > minSide && box.height > minSide) {
-      final corners = [
-        box.topLeft,
-        box.topRight,
-        box.bottomLeft,
-        box.bottomRight,
-      ];
+      final corners = [box.topLeft, box.topRight, box.bottomLeft, box.bottomRight];
       Offset farthest(Offset from) => corners.reduce(
-        (a, b) =>
-            (a - from).distanceSquared >= (b - from).distanceSquared ? a : b,
+        (a, b) => (a - from).distanceSquared >= (b - from).distanceSquared ? a : b,
       );
       final anchor = farthest(_heldAt);
       final moving = farthest(anchor) + (position - _heldAt);
@@ -3440,7 +3438,9 @@ class EditorState extends State<Editor> {
             HistoricReplace(removed: [before], added: [shape]),
           );
         }
-      } else if (tool is Select && _selectHandle != null && _boxStart != null) {
+      } else if (tool is Select &&
+          _selectHandle != null &&
+          _boxStart != null) {
         final select = tool;
         final start = _boxStart!;
         final strokesBefore = _boxStrokesBefore;
@@ -3846,7 +3846,8 @@ class EditorState extends State<Editor> {
   /// The pages panel was opened on its Audio tab (Recordings).
   var _pagesAudio = false;
 
-  bool get _showsPagesView => _pagesPanelOpen && !_readingMode && !_toolsHidden;
+  bool get _showsPagesView =>
+      _pagesPanelOpen && !_readingMode && !_toolsHidden;
 
   /// Whether the pages open as a sidebar beside the note, which there's room
   /// for on a tablet, instead of in its place.
@@ -4386,12 +4387,10 @@ class EditorState extends State<Editor> {
       map(box.bottomLeft),
       map(box.bottomRight),
     ];
-    return corners
-        .skip(1)
-        .fold<Rect>(
-          Rect.fromPoints(corners.first, corners.first),
-          (r, p) => r.expandToInclude(Rect.fromPoints(p, p)),
-        );
+    return corners.skip(1).fold<Rect>(
+      Rect.fromPoints(corners.first, corners.first),
+      (r, p) => r.expandToInclude(Rect.fromPoints(p, p)),
+    );
   }
 
   /// Copies of the selected strokes from before a panel changed their color
@@ -5477,6 +5476,8 @@ class EditorState extends State<Editor> {
     DynamicMaterialApp.setFullscreen(_readingMode, updateSystem: true);
   }
 
+
+
   /// The header across the top (design M_Editor): back, pages, the note's
   /// name or the open notes' tabs, then finger drawing, undo, redo, add
   /// page, share and More. Hidden in full screen unless the tools are kept.
@@ -5489,11 +5490,7 @@ class EditorState extends State<Editor> {
     final ui = EditorUi.of(context);
     final colors = BadNotesColors.of(context);
     final Widget name = widget.customTitle != null
-        ? Text(
-            widget.customTitle!,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          )
+        ? Text(widget.customTitle!, maxLines: 1, overflow: TextOverflow.ellipsis)
         : Form(
             key: _filenameFormKey,
             autovalidateMode: AutovalidateMode.onUserInteraction,
@@ -5650,10 +5647,7 @@ class EditorState extends State<Editor> {
         color: ui.desk,
         child: SafeArea(
           bottom: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [tabs, controls],
-          ),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [tabs, controls]),
         ),
       );
     }
@@ -5701,7 +5695,9 @@ class EditorState extends State<Editor> {
               // balances the undo/redo pill, so the tools sit in the middle
               const SizedBox(width: 96),
               Expanded(
-                child: Center(child: _dockedToolRow(context, bottom: bottom)),
+                child: Center(
+                  child: _dockedToolRow(context, bottom: bottom),
+                ),
               ),
               _undoRedo(context, floating: false),
               const SizedBox(width: 8),
@@ -5883,182 +5879,184 @@ class EditorState extends State<Editor> {
     Widget? timerChip,
     Widget? undoPill,
     bool centerTitle = false,
-  }) => Toolbar(
-    part: part,
-    headerLeading: leading,
-    headerTitle: title,
-    headerUndo: undoPill,
-    centerTitle: centerTitle,
-    dockAxis: dockAxis,
-    fingerDrawing: stows.editorFingerDrawing.value,
-    timerChip: timerChip,
-    readOnly: coreInfo.readOnly,
-    textBoxOpen: _textBox != null,
-    inkInverted: coreInfo.pages.isEmpty
-        ? null
-        : InnerCanvas.invertsInk(
-            coreInfo.pages[currentPageIndex.clamp(
-              0,
-              coreInfo.pages.length - 1,
-            )],
-            coreInfo,
-            Theme.brightnessOf(context),
-          ),
-    setTool: _setTool,
-    currentTool: currentTool,
-    transformSelection: transformSelection,
-    duplicateSelection: _duplicateSelection,
-    deleteSelection: _deleteSelection,
-    setColor: _setColor,
-    quillFocus: quillFocus,
-    textEditing: currentTool == Tool.textEditing,
-    toggleTextEditing: _toggleTextEditing,
-    undo: undo,
-    isUndoPossible: history.canUndo,
-    redo: redo,
-    isRedoPossible: history.canRedo,
-    toggleFingerDrawing: () {
-      final fingersDraw = stows.editorFingerDrawing;
-      fingersDraw.value = !fingersDraw.value;
-      lastSeenPointerCount = 0;
-      if (!fingersDraw.value) {
-        _canvasGestureDetectorKey.currentState?.unlockSingleFingerPan();
-      }
-    },
-    pickPhoto: (anchor) => showToolPanel(
-      context,
-      anchor: anchor,
-      page: imagesPage(
-        fromFiles: () => _pickPhotos(),
-        camera: _takePhoto,
-        asBackground: _pickPageBackground,
-        insertRecent: (file) async {
-          final bytes = await file.readAsBytes();
-          final name = file.path.toLowerCase();
-          final ext = name.substring(name.lastIndexOf('.'));
-          unawaited(RecentImages.add(bytes, ext));
-          await _pickPhotos([_PhotoInfo(bytes, ext)]);
-        },
-      ),
-    ),
-    addStickyNote: (_) => _toggleStickyTool(),
-    stickyNoteActive: _stickyColor != null,
-    addSticker: (anchor) => showToolPanel(
-      context,
-      anchor: anchor,
-      page: stickersPage(pick: _placeSticker),
-    ),
-    addTextBox: () {
-      if (currentTool != Tool.textEditing) _toggleTextEditing();
-    },
-    timerActive: _timer != null || _stopwatch != null,
-    toggleTimer: _toggleTimer,
-    magnifierOn: _zoomWindowOn,
-    toggleMagnifier: _toggleZoomWindow,
-    horizontalScroll: CanvasGestureDetector.horizontal,
-    setHorizontalScroll: _setHorizontalScroll,
-    setTwoPages: _isBoard || MediaQuery.sizeOf(context).width < 900
-        ? null
-        : _setTwoPages,
-    twoPagesOn: _twoPagesHere,
-    rulerOn: _ruler != null,
-    toggleRuler: _toggleRuler,
-    toggleTape: _toggleTape,
-    hasPdf: _pdfPages.isNotEmpty,
-    pdfDarkMode: _pdfPages.firstOrNull?.darkMode ?? false,
-    setPdfDarkMode: _setPdfDarkMode,
-    jumpToPage: _showJumpToPageDialog,
-    pasteFromNote: _pasteFromNote,
-    copyToOtherNote: _copyToOtherNote,
-    changeShape: _showChangeShapeDialog,
-    audioNotes: audioNotes,
-    toggleRecording: _toggleRecording,
-    clearPage: _clearCurrentPage,
-    reorderSelection: _reorderSelection,
-    editSelectionText: _editSelectionText,
-    takeScreenshot: () => setState(() => _screenshotOn = true),
-    rotatePage: _rotateCurrentPage,
-    trashPage: _trashCurrentPage,
-    deleteSpecificItems: _deleteSpecificItems,
-    showLayers: _showLayers,
-    startTapeQuiz: _startTapeQuiz,
-    openShareMenu: _openShareMenu,
-    addBoardKit: _addBoardKit,
-    takePhoto: _takePhoto,
-    splitOn: _splitAxis != null,
-    openSplit: _openSplit,
-    // the pages panel, on its Audio tab, beside the note
-    showRecordings: () => setState(() {
-      _pagesPanelOpen = true;
-      _pagesAudio = true;
-    }),
-    playFromSelection: _playFromSelection,
-    convertSelectionToText: _convertSelectionToText,
-    paste: paste,
-    exportAsSba: exportAsSba,
-    pagesOpen: _pagesPanelOpen,
-    togglePages: () => setState(() {
-      _pagesPanelOpen = !_pagesPanelOpen;
-      _pagesAudio = false;
-    }),
-    board: _isBoard
-        ? (
-            paper: _openBoardPaper,
-            rename: () => _renameBoard(coreInfo.filePath),
-            duplicate: () => _duplicateBoard(coreInfo.filePath),
-            fit: _fitBoard,
-            delete: () => _deleteBoard(coreInfo.filePath),
-          )
-        : null,
-    openSearch: () => _scaffoldKey.currentState?.openEndDrawer(),
-    toggleReadingMode: _toggleReadingMode,
-    addPage: _isBoard
-        ? (_) => const NewDocumentMenu().newWhiteboard(context)
-        : (_) async {
-            final currentPageIndex = this.currentPageIndex;
-            final added = await _choosePageAfter(currentPageIndex);
-            if (added == null || !mounted) return;
-            CanvasGestureDetector.scrollToPage(
-              pageIndex: added,
-              pages: coreInfo.pages,
-              screenWidth: _canvasWidth,
-              transformationController: _transformationController,
-              glide: true,
-            );
+  }) =>Toolbar(
+      part: part,
+      headerLeading: leading,
+      headerTitle: title,
+      headerUndo: undoPill,
+      centerTitle: centerTitle,
+      dockAxis: dockAxis,
+      fingerDrawing: stows.editorFingerDrawing.value,
+      timerChip: timerChip,
+      readOnly: coreInfo.readOnly,
+      textBoxOpen: _textBox != null,
+      inkInverted: coreInfo.pages.isEmpty
+          ? null
+          : InnerCanvas.invertsInk(
+              coreInfo.pages[currentPageIndex.clamp(
+                0,
+                coreInfo.pages.length - 1,
+              )],
+              coreInfo,
+              Theme.brightnessOf(context),
+            ),
+      setTool: _setTool,
+      currentTool: currentTool,
+      transformSelection: transformSelection,
+      duplicateSelection: _duplicateSelection,
+      deleteSelection: _deleteSelection,
+      setColor: _setColor,
+      quillFocus: quillFocus,
+      textEditing: currentTool == Tool.textEditing,
+      toggleTextEditing: _toggleTextEditing,
+      undo: undo,
+      isUndoPossible: history.canUndo,
+      redo: redo,
+      isRedoPossible: history.canRedo,
+      toggleFingerDrawing: () {
+        final fingersDraw = stows.editorFingerDrawing;
+        fingersDraw.value = !fingersDraw.value;
+        lastSeenPointerCount = 0;
+        if (!fingersDraw.value) {
+          _canvasGestureDetectorKey.currentState
+              ?.unlockSingleFingerPan();
+        }
+      },
+      pickPhoto: (anchor) => showToolPanel(
+        context,
+        anchor: anchor,
+        page: imagesPage(
+          fromFiles: () => _pickPhotos(),
+          camera: _takePhoto,
+          asBackground: _pickPageBackground,
+          insertRecent: (file) async {
+            final bytes = await file.readAsBytes();
+            final name = file.path.toLowerCase();
+            final ext = name.substring(name.lastIndexOf('.'));
+            unawaited(RecentImages.add(bytes, ext));
+            await _pickPhotos([_PhotoInfo(bytes, ext)]);
           },
-    pageBookmarked:
-        coreInfo.pages.getOrNull(currentPageIndex)?.bookmarked ?? false,
-    toggleBookmark: _isBoard
-        ? null
-        : () => setState(() {
-            final page = coreInfo.pages[currentPageIndex];
-            page.bookmarked = !page.bookmarked;
-            history.markUnsaved();
-            autosaveAfterDelay();
-          }),
-    duplicatePage: _isBoard
-        ? null
-        : () => (pageManager(context) as EditorPageManager).duplicatePage(
-            currentPageIndex,
-          ),
-    openNoteSettings: _openNoteSettings,
-    openVersionHistory: coreInfo.readOnly ? null : _openVersionHistory,
-    saveAsTemplate: coreInfo.readOnly || _isBoard
-        ? null
-        : () => showSaveTemplateSheet(
-            context,
-            note: coreInfo,
-            pageIndex: currentPageIndex,
-          ),
-    openTags: widget.customTitle != null
-        ? null
-        : () => showTagsSheet(context, coreInfo.filePath),
-    pageNumber: currentPageIndex + 1,
-    pageCount: coreInfo.pages.length,
-    // a whole board is far too big to put in one file
-    exportAsPdf: _isBoard ? null : exportAsPdf,
-    exportAsPng: _isBoard ? _exportBoardPng : exportAsPng,
-  );
+        ),
+      ),
+      addStickyNote: (_) => _toggleStickyTool(),
+      stickyNoteActive: _stickyColor != null,
+      addSticker: (anchor) => showToolPanel(
+        context,
+        anchor: anchor,
+        page: stickersPage(pick: _placeSticker),
+      ),
+      addTextBox: () {
+        if (currentTool != Tool.textEditing) _toggleTextEditing();
+      },
+      timerActive: _timer != null || _stopwatch != null,
+      toggleTimer: _toggleTimer,
+      magnifierOn: _zoomWindowOn,
+      toggleMagnifier: _toggleZoomWindow,
+      horizontalScroll: CanvasGestureDetector.horizontal,
+      setHorizontalScroll: _setHorizontalScroll,
+      setTwoPages: _isBoard || MediaQuery.sizeOf(context).width < 900
+          ? null
+          : _setTwoPages,
+      twoPagesOn: _twoPagesHere,
+      rulerOn: _ruler != null,
+      toggleRuler: _toggleRuler,
+      toggleTape: _toggleTape,
+      hasPdf: _pdfPages.isNotEmpty,
+      pdfDarkMode: _pdfPages.firstOrNull?.darkMode ?? false,
+      setPdfDarkMode: _setPdfDarkMode,
+      jumpToPage: _showJumpToPageDialog,
+      pasteFromNote: _pasteFromNote,
+      copyToOtherNote: _copyToOtherNote,
+      changeShape: _showChangeShapeDialog,
+      audioNotes: audioNotes,
+      toggleRecording: _toggleRecording,
+      clearPage: _clearCurrentPage,
+      reorderSelection: _reorderSelection,
+      editSelectionText: _editSelectionText,
+      takeScreenshot: () => setState(() => _screenshotOn = true),
+      rotatePage: _rotateCurrentPage,
+      trashPage: _trashCurrentPage,
+      deleteSpecificItems: _deleteSpecificItems,
+      showLayers: _showLayers,
+      startTapeQuiz: _startTapeQuiz,
+      openShareMenu: _openShareMenu,
+      addBoardKit: _addBoardKit,
+      takePhoto: _takePhoto,
+      splitOn: _splitAxis != null,
+      openSplit: _openSplit,
+      // the pages panel, on its Audio tab, beside the note
+      showRecordings: () => setState(() {
+        _pagesPanelOpen = true;
+        _pagesAudio = true;
+      }),
+      playFromSelection: _playFromSelection,
+      convertSelectionToText: _convertSelectionToText,
+      paste: paste,
+      exportAsSba: exportAsSba,
+      pagesOpen: _pagesPanelOpen,
+      togglePages: () => setState(() {
+        _pagesPanelOpen = !_pagesPanelOpen;
+        _pagesAudio = false;
+      }),
+      board: _isBoard
+          ? (
+              paper: _openBoardPaper,
+              rename: () => _renameBoard(coreInfo.filePath),
+              duplicate: () => _duplicateBoard(coreInfo.filePath),
+              fit: _fitBoard,
+              delete: () => _deleteBoard(coreInfo.filePath),
+            )
+          : null,
+      openSearch: () => _scaffoldKey.currentState?.openEndDrawer(),
+      toggleReadingMode: _toggleReadingMode,
+      addPage: _isBoard
+          ? (_) => const NewDocumentMenu().newWhiteboard(context)
+          : (_) async {
+              final currentPageIndex = this.currentPageIndex;
+              final added = await _choosePageAfter(currentPageIndex);
+              if (added == null || !mounted) return;
+              CanvasGestureDetector.scrollToPage(
+                pageIndex: added,
+                pages: coreInfo.pages,
+                screenWidth: _canvasWidth,
+                transformationController: _transformationController,
+                glide: true,
+              );
+            },
+      pageBookmarked:
+          coreInfo.pages.getOrNull(currentPageIndex)?.bookmarked ??
+          false,
+      toggleBookmark: _isBoard
+          ? null
+          : () => setState(() {
+              final page = coreInfo.pages[currentPageIndex];
+              page.bookmarked = !page.bookmarked;
+              history.markUnsaved();
+              autosaveAfterDelay();
+            }),
+      duplicatePage: _isBoard
+          ? null
+          : () => (pageManager(context) as EditorPageManager)
+                .duplicatePage(currentPageIndex),
+      openNoteSettings: _openNoteSettings,
+      openVersionHistory: coreInfo.readOnly ? null : _openVersionHistory,
+      saveAsTemplate: coreInfo.readOnly || _isBoard
+          ? null
+          : () => showSaveTemplateSheet(
+              context,
+              note: coreInfo,
+              pageIndex: currentPageIndex,
+            ),
+      openTags: widget.customTitle != null
+          ? null
+          : () => showTagsSheet(context, coreInfo.filePath),
+      pageNumber: currentPageIndex + 1,
+      pageCount: coreInfo.pages.length,
+      // a whole board is far too big to put in one file
+      exportAsPdf: _isBoard ? null : exportAsPdf,
+      exportAsPng: _isBoard ? _exportBoardPng : exportAsPng,
+    );
+
 
   void _applyPageOrder(List<EditorPage> order) {
     coreInfo.pages
@@ -6122,10 +6120,9 @@ class EditorState extends State<Editor> {
       words.add(line);
     } else if (hit.source == 'Handwriting') {
       words.addAll(
-        HandwritingOcr.readPages(coreInfo.filePath)
-                .getOrNull(hit.pageIndex)
-                ?.find(query) ??
-            const [],
+        HandwritingOcr.readPages(
+          coreInfo.filePath,
+        ).getOrNull(hit.pageIndex)?.find(query) ?? const [],
       );
     }
     if (hit.source == 'PDF') {
@@ -7057,19 +7054,8 @@ class EditorState extends State<Editor> {
   /// Picture types the photo picker offers: what the image decoder can
   /// read, plus svg.
   static const _pickableImageTypes = [
-    'jpg',
-    'jpeg',
-    'png',
-    'gif',
-    'webp',
-    'bmp',
-    'tiff',
-    'tga',
-    'ico',
-    'psd',
-    'exr',
-    'pvrtc',
-    'svg',
+    'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'tiff', 'tga', 'ico',
+    'psd', 'exr', 'pvrtc', 'svg',
   ];
 
   /// Lets the user choose pictures from their files and reads them in.
@@ -7518,11 +7504,7 @@ class EditorState extends State<Editor> {
             final png = await _pagePng(i);
             if (!mounted) return;
             zip.addFile(
-              ArchiveFile(
-                '${coreInfo.fileName}_page_${i + 1}.png',
-                png.length,
-                png,
-              ),
+              ArchiveFile('${coreInfo.fileName}_page_${i + 1}.png', png.length, png),
             );
           }
           ExportProgress.step('Zipping $total pages…');
@@ -7637,32 +7619,30 @@ class EditorState extends State<Editor> {
             if (_pointersDown == 0) _hadMultiTouch = false;
             _tapDownAt = null;
           },
-          child: _withFrozenView(
-            RepaintBoundary(
-              key: _screenshotBoundaryKey,
-              child: boardSheet == null
-                  ? canvas
-                  : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        CustomPaint(
-                          painter: BoardPaperPainter(
-                            pattern:
-                                boardSheet.backgroundPattern ??
-                                CanvasBackgroundPattern.none,
-                            spacing: boardSheet.lineHeight ?? 40,
-                            color: boardColor,
-                            invert:
-                                stows.editorAutoInvert.value &&
-                                Theme.of(context).brightness == .dark,
-                            transformation: _transformationController,
-                          ),
+          child: _withFrozenView(RepaintBoundary(
+            key: _screenshotBoundaryKey,
+            child: boardSheet == null
+                ? canvas
+                : Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      CustomPaint(
+                        painter: BoardPaperPainter(
+                          pattern:
+                              boardSheet.backgroundPattern ??
+                              CanvasBackgroundPattern.none,
+                          spacing: boardSheet.lineHeight ?? 40,
+                          color: boardColor,
+                          invert:
+                              stows.editorAutoInvert.value &&
+                              Theme.of(context).brightness == .dark,
+                          transformation: _transformationController,
                         ),
-                        canvas,
-                      ],
-                    ),
-            ),
-          ),
+                      ),
+                      canvas,
+                    ],
+                  ),
+          )),
         ),
         if (_ruler != null && !_readingMode)
           Positioned.fill(child: RulerOverlay(ruler: _ruler!)),
@@ -8002,7 +7982,10 @@ class EditorState extends State<Editor> {
           Positioned(
             top: stows.toolbarDocked.value ? 14 : 70,
             right: 16,
-            child: RecordingPill(audio: audioNotes!, onStop: _toggleRecording),
+            child: RecordingPill(
+              audio: audioNotes!,
+              onStop: _toggleRecording,
+            ),
           ),
         if (_screenshotOn)
           Positioned.fill(
@@ -8129,7 +8112,8 @@ class EditorState extends State<Editor> {
       // leaving waits for the note to be saved
       builder: (context, state, child) => PopScope(
         canPop: state == .saved,
-        onPopInvokedWithResult: (didPop, _) => _onLeave(context, state, didPop),
+        onPopInvokedWithResult: (didPop, _) =>
+            _onLeave(context, state, didPop),
         child: child!,
       ),
       child: Listener(
@@ -8227,7 +8211,8 @@ class EditorState extends State<Editor> {
     showBanner(context, t.editor.needsToSaveBeforeExiting);
   }
 
-  void _openNoteSettings() => showApplePopover(
+  void _openNoteSettings() =>
+      showApplePopover(
     context,
     width: 440,
     builder: (context) => bottomSheet(context),
@@ -8492,8 +8477,7 @@ class EditorState extends State<Editor> {
       currentPageIndex: currentPageIndex,
       redrawAndSave: () => unlessReadOnly(() {}),
       insertPageAfter: _choosePageAfter,
-      duplicatePage: (pageIndex) =>
-          unlessReadOnly(() => _duplicatePage(pageIndex)),
+      duplicatePage: (pageIndex) => unlessReadOnly(() => _duplicatePage(pageIndex)),
       clearPage: clearPage,
       deletePage: (pageIndex) => unlessReadOnly(() => _deletePage(pageIndex)),
       transformationController: _transformationController,
