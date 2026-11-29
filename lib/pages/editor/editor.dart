@@ -3022,6 +3022,7 @@ class EditorState extends State<Editor> {
         only: (stroke) => page.isLayerEditable(stroke.layer),
       );
       page.eraserRing = position;
+      page.eraseLine?.lineTo(position.dx, position.dy);
       page.currentStrokeTick.value++;
       // the ring is on its own layer: the ink only repaints if it changed
       if (erased) {
