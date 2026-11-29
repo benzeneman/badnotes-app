@@ -515,10 +515,10 @@ class _Tiles {
   /// Tiles being made, across all pages: each is a little work for the GPU,
   /// and many at once held up frames.
   static var _making = 0;
-  // One: four at once (512 px of thick ink each) took the tablet's GPU 40 to
-  // 77 ms right after a pinch, a hitch as the fingers lifted. One at a time
-  // the page sharpens over a moment without one.
-  static const _atOnce = 1;
+  // Four since pens are drawn as triangles ([Stroke.inkVertices]): a tile
+  // is quick to make now, and two at a time left a zoomed page blurry for a
+  // second or two.
+  static const _atOnce = 4;
 
   /// Tiles kept for a page, about a megabyte each.
   static const _kept = 40;
@@ -637,12 +637,8 @@ class _Tiles {
     // frame all through a scroll (10 ms of a frame on a tablet). The page's
     // whole image (or a coarser tile) shows meanwhile, and the tiles come
     // once it stops.
-    // none while two fingers zoom: the images there are shown bigger or
-    // smaller meanwhile, and the GPU has nothing else to do
-    final atOnce = InkCache.pinchZoom.value
-        ? 0
-        : InkCache.zooming
-        ? (zoomingIn ? 1 : 0)
+    final atOnce = InkCache.zooming
+        ? (zoomingIn ? 2 : 0)
         : InkCache.moving.value && panning
         ? 0
         // erasing changes tiles on every move: one at a time then, four

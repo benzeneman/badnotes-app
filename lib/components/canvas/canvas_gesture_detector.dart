@@ -573,7 +573,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   /// Corrects the transform if it's out of bounds: a page narrower than the
   /// screen is kept in the middle, a wider one can't be scrolled past its
-  /// edges by more than a little room. While two fingers zoom it stretches
+  /// edges. While two fingers zoom it stretches
   /// past them like rubber, harder the further, and eases back when they
   /// lift ([_settle]), as in GoodNotes.
   void onTransformChanged() {
@@ -726,17 +726,13 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     });
   }
 
-  /// Room that can show beside a page wider than the screen, at its edges.
-  static const _edgeRoom = 24.0;
-
   /// How far to move content of size [content] at [position] so it stays in a
-  /// viewport of size [viewport]: in the middle if it fits, otherwise with no
-  /// more than [_edgeRoom] of empty space at either edge.
+  /// viewport of size [viewport]: centered if it fits, otherwise no gaps at
+  /// the edges.
   static double _keepInView(double position, double content, double viewport) {
     if (content <= viewport) return (viewport - content) / 2 - position;
-    if (position > _edgeRoom) return _edgeRoom - position;
-    final lowest = viewport - content - _edgeRoom;
-    if (position < lowest) return lowest - position;
+    if (position > 0) return -position;
+    if (position < viewport - content) return viewport - content - position;
     return 0;
   }
 
