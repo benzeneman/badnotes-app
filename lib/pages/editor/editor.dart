@@ -26,6 +26,7 @@ import 'package:path/path.dart' as p;
 import 'package:pdfrx/pdfrx.dart';
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/components/canvas/shape_style.dart';
+import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/components/editor_ui/paste_pill.dart';
 import 'package:badnotes/components/editor_ui/color_panel.dart';
 import 'package:badnotes/components/editor_ui/editor_ui_colors.dart';
@@ -7994,7 +7995,7 @@ class EditorState extends State<Editor> {
             Positioned(
               top: 14,
               right: 16,
-              child: _undoRedo(context, floating: true),
+              child: BenchFlags.chrome(_undoRedo(context, floating: true)),
             ),
             if (_toolsInHeader(context))
               // the tools are in the header: only their sizes and colors
@@ -8005,7 +8006,7 @@ class EditorState extends State<Editor> {
                 Positioned(
                   top: 0,
                   left: 0,
-                  child: CompositedTransformFollower(
+                  child: BenchFlags.chrome(CompositedTransformFollower(
                     link: _headerToolsLink,
                     showWhenUnlinked: false,
                     targetAnchor: Alignment.bottomCenter,
@@ -8021,13 +8022,13 @@ class EditorState extends State<Editor> {
                       writingTools: false,
                       opensUp: false,
                     ),
-                  ),
+                  )),
                 )
               else
                 const SizedBox.shrink()
             else
               Positioned.fill(
-                child: ToolFloatingBar(
+                child: BenchFlags.chrome(ToolFloatingBar(
                   currentTool: currentTool,
                   setTool: _setTool,
                   setColor: _setColor,
@@ -8036,7 +8037,7 @@ class EditorState extends State<Editor> {
                   removeAllTape: _removeAllTapeOnPage,
                   dock: (axis) =>
                       _toolbar(context, ToolbarPart.dock, dockAxis: axis),
-                ),
+                )),
               ),
           ],
         ],

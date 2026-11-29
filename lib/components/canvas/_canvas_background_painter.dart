@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:badnotes/components/canvas/_ink_cache.dart';
 import 'package:badnotes/components/canvas/bench_flags.dart';
 import 'package:badnotes/data/extensions/color_extensions.dart';
 import 'package:sbn/canvas_background_pattern.dart';
@@ -20,7 +21,7 @@ class CanvasBackgroundPainter extends CustomPainter {
     this.primaryColor = Colors.blue,
     this.secondaryColor = Colors.red,
     this.preview = false,
-  }) : super(repaint: BenchFlags.changed);
+  }) : super(repaint: Listenable.merge([BenchFlags.changed, InkCache.pinchZoom]));
 
   /// Whether the paper colour is turned dark, as for a dark page.
   final bool invert;
@@ -46,6 +47,62 @@ class CanvasBackgroundPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Pinching: the paper as one picture, shown bigger or smaller, instead of
+    // its ruling drawn again on every frame (about 4 ms of the tablet's GPU a
+    // frame on dot paper, measured with the zoom benchmark).
+    if (InkCache.pinchZoom.value &&
+        !BenchFlags.noPaperPicture &&
+        !preview &&
+        backgroundPattern != CanvasBackgroundPattern.none) {
+      final picture = _paperPicture(size);
+      if (picture != null) {
+        canvas.drawImageRect(
+          picture,
+          Rect.fromLTWH(0, 0, picture.width.toDouble(), picture.height.toDouble()),
+          Offset.zero & size,
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+        return;
+      }
+    }
+    _paintPaper(canvas, size);
+  }
+
+  /// The last pages' paper as pictures, by everything that makes them.
+  static final _paperPictures = <Object, ui.Image>{};
+
+  /// This paper as one picture of at most about 4 million pixels.
+  ui.Image? _paperPicture(Size size) {
+    if (size.isEmpty || size.width * size.height > 50000000) return null;
+    final key = (
+      size,
+      backgroundPattern,
+      lineHeight,
+      lineThickness,
+      backgroundColor.toARGB32(),
+      primaryColor.toARGB32(),
+      secondaryColor.toARGB32(),
+      invert,
+    );
+    if (_paperPictures[key] case final picture?) return picture;
+    final scale = min(
+      sqrt(4000000 / (size.width * size.height)),
+      4096 / max(size.width, size.height),
+    );
+    final width = (size.width * scale).ceil(), height = (size.height * scale).ceil();
+    final recorder = ui.PictureRecorder();
+    _paintPaper(Canvas(recorder)..scale(scale), size);
+    final drawn = recorder.endRecording();
+    final picture = drawn.toImageSync(width, height);
+    drawn.dispose();
+    // a few kinds of paper at a time
+    if (_paperPictures.length >= 6) {
+      _paperPictures.remove(_paperPictures.keys.first)?.dispose();
+    }
+    return _paperPictures[key] = picture;
+  }
+
+  void _paintPaper(Canvas canvas, Size size) {
     final canvasRect = Offset.zero & size;
     final paint = Paint();
 

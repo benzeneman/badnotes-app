@@ -19,7 +19,8 @@ import 'package:vector_math/vector_math_64.dart';
 /// fingers would, then lifts. The frame times go to `zoom-bench.json` in the
 /// same folder. The file may hold options as JSON: `pivot` ("middle" or
 /// "corner"), `cycleMs` (one in-out cycle, 3000), `cycles` (2), and the
-/// [BenchFlags] `noInk`, `noBackground`, `pinchPicture`.
+/// [BenchFlags] `noInk`, `noBackground`, `noPinchPicture`, `noPaperPicture`,
+/// `noChrome`.
 class ZoomBench {
   ZoomBench({
     required this.controller,
@@ -64,7 +65,9 @@ class ZoomBench {
     _running = true;
     BenchFlags.noInk = options['noInk'] == true;
     BenchFlags.noBackground = options['noBackground'] == true;
-    BenchFlags.pinchPicture = options['pinchPicture'] == true;
+    BenchFlags.noPinchPicture = options['noPinchPicture'] == true;
+    BenchFlags.noPaperPicture = options['noPaperPicture'] == true;
+    BenchFlags.noChrome = options['noChrome'] == true;
     BenchFlags.changed.value++;
     try {
       // the pages painted with the switches first
@@ -73,7 +76,9 @@ class ZoomBench {
     } finally {
       BenchFlags.noInk = false;
       BenchFlags.noBackground = false;
-      BenchFlags.pinchPicture = false;
+      BenchFlags.noPinchPicture = false;
+      BenchFlags.noPaperPicture = false;
+      BenchFlags.noChrome = false;
       BenchFlags.changed.value++;
       _running = false;
     }

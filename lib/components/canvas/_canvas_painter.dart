@@ -177,7 +177,7 @@ class CanvasPainter extends CustomPainter {
     if (BenchFlags.noInk) return;
     final cache = inkCache;
     if (cache != null) {
-      if (!InkCache.pinchZoom.value || !BenchFlags.pinchPicture) {
+      if (!InkCache.pinchZoom.value || BenchFlags.noPinchPicture) {
         cache.dropPinchImage();
       } else if ((cache.pinchImage ??= _pinchPicture(size)) case final image?) {
         // Pinching: the page as one picture, made as the pinch began, shown
