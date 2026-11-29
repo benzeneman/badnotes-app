@@ -6,6 +6,7 @@ import 'package:perfect_freehand/perfect_freehand.dart';
 import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/data/flavor_config.dart';
 import 'package:sbn/has_size.dart';
+import 'package:sbn/tool_id.dart';
 
 /// A pen line across the page, written with a finger (no pressure): what's
 /// left on each side of the precise eraser should be as wide right up to
