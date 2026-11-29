@@ -103,6 +103,24 @@ class EditorPage extends ChangeNotifier implements HasSize {
   Path? eraseLine;
   var eraseRadius = 0.0;
 
+  /// Just after the precise eraser lifted: the screen as it showed, for each
+  /// painter of the page, till the pieces it cut are in the page's images
+  /// and tiles (see [CanvasPainter]). Empty on the frame it lifts, while
+  /// they're taken.
+  Map<Object, ({ui.Image image, Rect area, double scale, DateTime since})>?
+  eraseShots;
+
+  void dropEraseShots() {
+    for (final shot
+        in eraseShots?.values ??
+            const <
+              ({ui.Image image, Rect area, double scale, DateTime since})
+            >[]) {
+      shot.image.dispose();
+    }
+    eraseShots = null;
+  }
+
   /// Set when the page was sent to the note's trash on removal, as opposed
   /// to simply being blank.
   var wasTrashed = false;
