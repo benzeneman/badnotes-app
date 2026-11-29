@@ -545,15 +545,12 @@ class CanvasPainter extends CustomPainter {
         ) {
           final image = layer.image;
           // The one picture of the whole page a pinch zooms (see
-          // [_pinchPicture]): only the baked image, never the strokes
-          // changed since it was baked drawn live (clipped). A page erased
-          // a few times had a dozen holed strokes clipped into the 4 MP
-          // picture, a 600 ms hitch the first time it was pinched; the
-          // changes show a frame later, once baked into the image.
-          if (_wholePage) {
-            if (image != null) drawImage(image);
-            return;
-          }
+          // [_pinchPicture]) is drawn the same way: the baked image, plus the
+          // strokes changed or added since it was baked ([inHole], [over])
+          // drawn live, so just-written ink and just-erased holes show while
+          // zooming instead of popping in a frame later. The picture is
+          // rebuilt only when the ink changes ([_inkSignature]), not on every
+          // pinch frame, so the live strokes cost one frame, not the hold.
           if (image != null) {
             if (layer.outsideHole case final outside?) {
               canvas.save();

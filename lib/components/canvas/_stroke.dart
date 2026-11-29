@@ -3300,6 +3300,14 @@ class Stroke {
     if (this is CircleStroke || this is RectangleStroke) return [this];
     // highlighter's holes are drawn once, into its layer: quick, and exact
     if (toolId == .highlighter) return [this];
+    // The precise eraser leaves round holes, drawn as round clips
+    // ([keptRegion], baked in the background): kept as holes so a reopened
+    // note looks just as it did while erasing, not cut into pieces with
+    // spiked ends. Only an older format's great many holes (hundreds, each
+    // traced and drawn around on open) are cut into pieces, which open and
+    // draw quicker.
+    if (_holes.isNotEmpty && erasedAway) return const [];
+    if (_holes.length <= 200) return [this];
     final half = options.size / 2;
     final wide = [
       for (final h in _holes)
