@@ -31,14 +31,20 @@ void main() {
     expect(Eraser().onDragEnd(), isNull); // new eraser, nothing recorded
   });
 
-  test('precise eraser cuts a stroke in two', () {
+  test('precise eraser rubs a hole through a stroke, split on load', () {
     Eraser.type = EraserType.precision;
     final eraser = Eraser();
-    final strokes = [_line(const Offset(0, 50), const Offset(400, 50))];
+    final line = _line(const Offset(0, 50), const Offset(400, 50));
+    final strokes = [line];
     eraser.erase(strokes, const Offset(200, 0), const Offset(200, 100), 1);
-    expect(strokes.length, 2);
+    // kept whole with a round hole where the eraser went (drawn clipped),
+    // so the gap is exactly the eraser's way, not tapered pieces
+    expect(strokes, hasLength(1));
+    expect(strokes.single.holes, isNotEmpty);
     final change = eraser.onDragEnd();
     expect(change, isA<HistoricReplace>());
+    // the hole becomes a cut when the note is loaded again
+    expect(strokes.single.withoutWideHoles(), hasLength(2));
   });
 
   group('Highlighter', () {

@@ -103,12 +103,19 @@ class Eraser extends Tool {
       if (!stroke.touchedBy(from, to, radius)) continue;
 
       final type = Eraser.type;
-      // Highlighters are drawn as one layer: the precise eraser rubs out
-      // just where it goes from all of them at once, as GoodNotes does, with
-      // round holes drawn once into that layer. Cut into pieces instead, a
-      // straight line of eraser left a wavy gap, and the pieces' round ends
-      // overlapped.
-      if (type == EraserType.precision && stroke.toolId == .highlighter) {
+      // The precise eraser rubs out just where it goes, by cutting round
+      // holes along its way into the stroke (drawn clipped to what they
+      // leave, see [CanvasPainter]). The gap is exactly the eraser's round
+      // way, the same while erasing (the way cleared out of the page as it
+      // was) and after; cut into pieces, the pieces' tapered ends poked
+      // into the gap as spikes, and matched neither the way nor each other.
+      // Not shapes (cut whole) or tape (a cut piece covers again).
+      final holed =
+          type == EraserType.precision &&
+          stroke is! CircleStroke &&
+          stroke is! RectangleStroke &&
+          stroke.toolId != .tape;
+      if (holed) {
         // on a copy of the stroke for this drag (for undo)
         final target = _added.contains(stroke)
             ? stroke
@@ -126,22 +133,11 @@ class Eraser extends Tool {
         continue;
       }
 
-      // Pens are cut into pieces, as OneNote does: thin, their round ends
-      // look like the eraser's edge.
-
-      // Tape goes as one strip: cut pieces would be new tape, covering again
-      // even where the tape had been tapped open.
-      final whole =
-          type == EraserType.stroke ||
-          stroke.toolId == .tape ||
-          stroke is CircleStroke ||
-          stroke is RectangleStroke;
-      final pieces = whole ? <Stroke>[] : stroke.eraseAlong(from, to, radius);
-      if (pieces == null) continue;
-
-      strokes.replaceRange(i, i + 1, pieces);
+      // The stroke eraser, and tape and shapes the precise eraser touches,
+      // go whole (a cut tape piece would cover again where it was tapped
+      // open).
+      strokes.removeAt(i);
       if (!_added.remove(stroke)) _removed.add(stroke);
-      _added.addAll(pieces);
       erased = true;
     }
     return erased;
