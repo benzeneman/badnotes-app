@@ -1,11 +1,9 @@
 import 'dart:async';
 import 'dart:math';
 import 'dart:ui';
-import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/components/ui/ui.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
@@ -566,96 +564,6 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   double? _lastScale;
 
   /// Moves the pages back into view after a pinch, see [_settle].
-  // ---------------------------------------------------------------------
-  // A picture of the canvas while two fingers zoom
-  // ---------------------------------------------------------------------
-
-  /// Around the canvas, to take [_snap] from.
-  final _snapKey = GlobalKey();
-
-  /// The canvas as it was when a pinch began, shown scaled and moved with
-  /// the fingers instead of the canvas until the zoom settles, as the web
-  /// preview does: the GPU only moves one picture. Drawing every stroke
-  /// again on every frame took it 20 to 50 ms on the tablet with thick ink
-  /// zoomed in. The canvas is sharp again once it's back.
-  ui.Image? _snap;
-
-  /// The transform [_snap] was taken at.
-  Matrix4? _snapAt;
-  var _snapWanted = false;
-
-  /// Takes [_snap] once the frame that began the pinch is painted.
-  void _wantSnap() {
-    if (_snapWanted || _snap != null) return;
-    _snapWanted = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_snapWanted || !InteractiveCanvasViewer.pinching) {
-        _snapWanted = false;
-        return;
-      }
-      final boundary =
-          _snapKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
-      if (boundary == null || !boundary.hasSize) return;
-      try {
-        final image = boundary.toImageSync(
-          pixelRatio: View.of(context).devicePixelRatio,
-        );
-        setState(() {
-          _snap = image;
-          _snapAt = widget._transformationController.value.clone();
-        });
-      } catch (e) {
-        // no picture: the canvas draws itself as before
-        _snapWanted = false;
-      }
-    });
-  }
-
-  /// The canvas again instead of [_snap].
-  void _dropSnap() {
-    _snapWanted = false;
-    final image = _snap;
-    if (image == null) return;
-    setState(() {
-      _snap = null;
-      _snapAt = null;
-    });
-    // after the frame that no longer shows it
-    WidgetsBinding.instance.addPostFrameCallback((_) => image.dispose());
-  }
-
-  /// [viewer], or while [_snap] is there, that picture in its place.
-  Widget _snapshotted(Widget viewer) {
-    final image = _snap, at = _snapAt;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        // not painted while the picture shows, but still takes the touches
-        Opacity(
-          opacity: image == null ? 1 : 0,
-          child: RepaintBoundary(key: _snapKey, child: viewer),
-        ),
-        if (image != null && at != null)
-          IgnorePointer(
-            child: ListenableBuilder(
-              listenable: widget._transformationController,
-              builder: (context, _) => Transform(
-                // from where it was taken to where the fingers have it now
-                transform:
-                    widget._transformationController.value *
-                    Matrix4.inverted(at),
-                child: RawImage(
-                  image: image,
-                  fit: BoxFit.fill,
-                  filterQuality: FilterQuality.low,
-                ),
-              ),
-            ),
-          ),
-      ],
-    );
-  }
-
   late final _settleAnimation = AnimationController(
     vsync: this,
     // as GoodNotes: a slow ease back, not a 150 ms tug that felt like a shove
@@ -675,10 +583,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       _lastScale = zoom;
       InkCache.markZooming();
       // the ink is drawn sharp at any zoom until the fingers lift
-      if (InteractiveCanvasViewer.pinching) {
-        InkCache.pinchZoom.value = true;
-        _wantSnap();
-      }
+      if (InteractiveCanvasViewer.pinching) InkCache.pinchZoom.value = true;
     }
     _sharpenAfterZoom(widget._transformationController.value.approxScale);
     if (widget.board) return;
@@ -815,7 +720,6 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     run.whenCompleteOrCancel(() {
       _settleAnimation.removeListener(step);
       _settling = false;
-      if (mounted && !InteractiveCanvasViewer.fingersDown) _dropSnap();
     });
     run.then((_) {
       if (mounted) onTransformChanged();
@@ -1131,7 +1035,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                 );
                 this.containerBounds = containerBounds;
 
-                return _snapshotted(InteractiveCanvasViewer.builder(
+                return InteractiveCanvasViewer.builder(
                   minScale:
                       zoomLockedValue ??
                       (widget.board
@@ -1181,8 +1085,6 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                     widget.onInteractionEnd?.call(details);
                     _releaseOverscroll();
                     _settle();
-                    // the canvas back once the zoom has settled
-                    if (!_settling) _dropSnap();
                     // pick up the new zoom level once, not every frame
                     _builtScale =
                         widget._transformationController.value.approxScale;
@@ -1226,7 +1128,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                       containerWidth: containerBounds.maxWidth,
                     );
                   },
-                ));
+                );
               },
             ),
           ),
@@ -1315,7 +1217,6 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
 
   @override
   void dispose() {
-    _snap?.dispose();
     _sharpenTimer?.cancel();
     InkCache.pinchZoom.value = false;
     CanvasTransformCache.add(

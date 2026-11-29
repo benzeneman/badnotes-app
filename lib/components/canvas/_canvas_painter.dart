@@ -161,41 +161,16 @@ class CanvasPainter extends CustomPainter {
   /// Where the ink is drawn as it is, while [_paintInkWhileZooming] does.
   static Rect? _directArea;
 
-  /// The ink, and while two fingers zoom ([InkCache.pinchZoom]) the ink on
-  /// and around the screen as it is, not from [InkCache]'s images. The page
-  /// isn't painted again during a pinch, only shown bigger or smaller: an
-  /// image made for the zoom the pinch began at was stretched, blurry, but
-  /// the strokes themselves (triangles, see [Stroke.inkVertices]) are drawn
-  /// sharp at whatever zoom they're shown. The rest of the page, which only
-  /// comes into view zoomed out, is still drawn from the images, shrunk.
+  /// The ink. While two fingers zoom ([InkCache.pinchZoom]) the page isn't
+  /// painted again, only shown bigger or smaller: its images (and tiles) as
+  /// they were, a little soft until the zoom stops and sharp tiles are made.
+  /// Drawing every stroke on screen sharp on every frame instead took the
+  /// tablet's GPU 13 to 20 ms a frame on a page of thick ink (and a
+  /// screenshot of the screen stretched instead showed only part of the page
+  /// zoomed out).
   void _paintInkWhileZooming(Canvas canvas, Size size) {
-    final cache = inkCache;
-    final visible = page.visibleArea.value;
-    Rect? area;
-    if (cache != null && InkCache.pinchZoom.value && visible != null) {
-      // room to zoom out to half and move about without painting again
-      area = visible
-          .inflate(max(visible.width, visible.height) / 2)
-          .intersect(Offset.zero & size);
-      if (area.isEmpty || !_quickToDraw(area)) area = null;
-    }
-    cache?.sharpArea = area;
-    if (area == null) return _paintInk(canvas, size);
-    if (area != Offset.zero & size) {
-      canvas.save();
-      canvas.clipRect(area, clipOp: ui.ClipOp.difference);
-      _paintInk(canvas, size);
-      canvas.restore();
-    }
-    canvas.save();
-    canvas.clipRect(area);
-    _directArea = area;
-    try {
-      _paintInk(canvas, size);
-    } finally {
-      _directArea = null;
-      canvas.restore();
-    }
+    inkCache?.sharpArea = null;
+    _paintInk(canvas, size);
   }
 
   void _drawSearchHighlights(Canvas canvas, Size size) {
@@ -407,7 +382,8 @@ class CanvasPainter extends CustomPainter {
         // stretched (blurry) meanwhile. The pens are triangles worked out
         // once, quick for the GPU however many there are.
         final area = visible.inflate(8 / scale);
-        if (_quickToDraw(area)) {
+        // not while two fingers zoom: the images, shown bigger or smaller
+        if (!InkCache.pinchZoom.value && _quickToDraw(area)) {
           canvas.save();
           canvas.clipRect(area);
           drawArea(canvas, scale, area);
