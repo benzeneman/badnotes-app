@@ -85,6 +85,16 @@ class InkCache {
   /// part of the page on screen goes past it, it's painted again.
   Rect? sharpArea;
 
+  /// The page's ink as one picture, made as a pinch begins and shown bigger
+  /// or smaller through it instead of the ink ([CanvasPainter]); let go of
+  /// once the fingers lift.
+  ui.Image? pinchImage;
+
+  void dropPinchImage() {
+    pinchImage?.dispose();
+    pinchImage = null;
+  }
+
   /// Ticks when the zoom stops changing, for pages to paint the tiles for it.
   static final _zoomStopped = ValueNotifier(0);
   static ValueListenable<int> get zoomStopped => _zoomStopped;
@@ -439,6 +449,7 @@ class InkCache {
 
   /// Lets go of the images, for when they can't be used for a while.
   void dispose() {
+    dropPinchImage();
     _visible?.removeListener(_visibleChanged);
     _visible = null;
     for (final tiles in _tiles.values) {

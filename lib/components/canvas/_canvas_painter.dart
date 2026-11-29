@@ -161,6 +161,10 @@ class CanvasPainter extends CustomPainter {
   /// Where the ink is drawn as it is, while [_paintInkWhileZooming] does.
   static Rect? _directArea;
 
+  /// Set while [_pinchPicture] draws: the whole page from its images, not
+  /// only the tiles on screen (zoomed out, the rest would show empty).
+  static var _wholePage = false;
+
   /// The ink, and while two fingers zoom ([InkCache.pinchZoom]) the ink on
   /// and around the screen as it is, not from [InkCache]'s images. The page
   /// isn't painted again during a pinch, only shown bigger or smaller: an
@@ -170,6 +174,24 @@ class CanvasPainter extends CustomPainter {
   /// comes into view zoomed out, is still drawn from the images, shrunk.
   void _paintInkWhileZooming(Canvas canvas, Size size) {
     final cache = inkCache;
+    if (cache != null) {
+      if (!InkCache.pinchZoom.value) {
+        cache.dropPinchImage();
+      } else if ((cache.pinchImage ??= _pinchPicture(size)) case final image?) {
+        // Pinching: the page as one picture, made as the pinch began, shown
+        // bigger or smaller. Measured on the tablet, drawing the ink (or its
+        // three images, and tiles) again on every frame of a pinch kept the
+        // GPU busy 13-20 ms a frame; one picture a page is a fraction of it.
+        // Sharp again once the fingers lift.
+        canvas.drawImageRect(
+          image,
+          Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+          Offset.zero & size,
+          Paint()..filterQuality = .medium,
+        );
+        return;
+      }
+    }
     final visible = page.visibleArea.value;
     Rect? area;
     if (cache != null && InkCache.pinchZoom.value && visible != null) {
@@ -195,6 +217,39 @@ class CanvasPainter extends CustomPainter {
     } finally {
       _directArea = null;
       canvas.restore();
+    }
+  }
+
+  /// The ink as it's shown now, as one picture of at most about 4 million
+  /// pixels, for [InkCache.pinchImage]; null for a page too big for one to be
+  /// any use (a whiteboard) or with nothing to show yet.
+  ui.Image? _pinchPicture(Size size) {
+    if (size.isEmpty || size.width * size.height > 50000000) return null;
+    // no images of the page yet: it would come out empty; drawn as before
+    if (!(inkCache?.hasImages(onlyLayer) ?? false)) return null;
+    final shown = pixelScale ?? 1;
+    final scale = min(
+      shown,
+      min(
+        sqrt(4000000 / (size.width * size.height)),
+        InkCache.maxSide / max(size.width, size.height),
+      ),
+    );
+    if (!scale.isFinite || scale <= 0) return null;
+    final width = (size.width * scale).ceil(), height = (size.height * scale).ceil();
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder)..scale(scale);
+    _wholePage = true;
+    try {
+      _paintInk(canvas, size);
+    } finally {
+      _wholePage = false;
+    }
+    final picture = recorder.endRecording();
+    try {
+      return picture.toImageSync(width, height);
+    } finally {
+      picture.dispose();
     }
   }
 
@@ -375,6 +430,7 @@ class CanvasPainter extends CustomPainter {
     if (cache != null && scale != null && scale.isFinite && scale > 0) {
       final tooBig = !cache.canHold(page.size, scale);
       if (visible != null &&
+          !_wholePage &&
           (tooBig ||
               cache.stretched(onlyLayer, scale) ||
               // scrolled into view zoomed in: tiles, over a small image of
@@ -423,7 +479,7 @@ class CanvasPainter extends CustomPainter {
           canvas.restore();
           return;
         }
-      } else {
+      } else if (!_wholePage) {
         cache.wholePages();
       }
       if (tooBig && (InkCache.moving.value || tiles != null)) {
