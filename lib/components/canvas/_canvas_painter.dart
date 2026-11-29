@@ -569,15 +569,20 @@ class CanvasPainter extends CustomPainter {
                 drawImage(image);
               }
             }
-            if (_looseQuickForPinch([...layer.inHole, ...layer.over])) {
-              if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
-                canvas.save();
-                canvas.clipPath(hole, doAntiAlias: false);
-                drawStrokes(layer.inHole, hole.getBounds());
-                canvas.restore();
-              }
-              drawStrokes(layer.over, null);
+            // The strokes changed since the image was baked, drawn where they
+            // changed ([inHole], clipped to [hole]) and on top ([over]), the
+            // same as off a pinch — so erasing a stroke doesn't blank the area
+            // (and the other ink in it) when the image was clipped to
+            // [outsideHole]. Their outlines, triangles and kept regions are
+            // cached, and this picture is built once per ink change, so it's a
+            // frame's work, not the hold's.
+            if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
+              canvas.save();
+              canvas.clipPath(hole, doAntiAlias: false);
+              drawStrokes(layer.inHole, hole.getBounds());
+              canvas.restore();
             }
+            drawStrokes(layer.over, null);
             return;
           }
           if (image != null) {
@@ -956,20 +961,6 @@ class CanvasPainter extends CustomPainter {
   /// edges, and a scribbled page zoomed in took it 220-290 ms a frame, all
   /// through zooming out again. Its images and tiles, stretched till the
   /// sharp tiles are made, instead.
-  /// Whether these just-changed strokes are light enough to draw live into
-  /// the pinch picture (see [drawLayer]). A giant scribble is not: clipping
-  /// it into the 4 MP picture hitches, and its holes bake into the image
-  /// within a frame or two regardless.
-  static bool _looseQuickForPinch(List<Stroke> loose) {
-    var points = 0;
-    for (final stroke in loose) {
-      if (stroke.length > 6000) return false;
-      points += stroke.length;
-      if (points > 15000) return false;
-    }
-    return true;
-  }
-
   bool _quickToDraw(Rect area) {
     var heavy = 0, points = 0;
     var covered = 0.0;
