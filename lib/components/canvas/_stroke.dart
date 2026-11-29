@@ -2977,6 +2977,22 @@ class Stroke {
     }
     if (!erasedAny) return null;
 
+    // A pencil's bit left between cuts, shorter than the line is wide, went
+    // on as a dot: its grain filled a whole disc, a dark clump of specks
+    // where the eraser had been. Such bits go with the rest.
+    if (toolId == .pencil) {
+      for (final (j, piece) in pieces.indexed) {
+        var length = 0.0;
+        for (int k = 1; k < piece.length; k++) {
+          length += sqrt(piece[k - 1].distanceSquaredTo(piece[k]));
+        }
+        if (piece.isNotEmpty && length < options.size) {
+          pieces[j] = [];
+          piecesSrc[j] = [];
+        }
+      }
+    }
+
     final made = _eraserPieces(pieces, dense);
     // each piece's ink away from the cuts is this stroke's, as it was
     if (shapeStyle == null && !isClosedShape) {
@@ -2990,7 +3006,52 @@ class Stroke {
         }
       }
     }
+    if (toolId == .pencil && made.isNotEmpty) _passOnGrain(made, a, b, radius);
     return made;
+  }
+
+  /// Gives each of [made], the pieces left of this pencil line, the grains
+  /// of this line along it, less those under the eraser's way [a]-[b]. Made
+  /// again for each piece, the grains moved about on every move of the
+  /// eraser (each piece's grains start from its own end) and working them
+  /// out again on every move was slow.
+  void _passOnGrain(List<Stroke> made, Offset a, Offset b, double radius) {
+    final grain = pencilGrain;
+    // a grain is at most this far from the line it belongs to
+    final reach = options.size / 2 * 1.15 + _pencilGrainCell * 2;
+    // every square each piece's line goes through, between its points too:
+    // a quick line has points far apart, and grains between them were lost
+    final owner = <(int, int), int>{};
+    for (final (k, piece) in made.indexed) {
+      final pts = piece.points;
+      for (int i = 0; i < pts.length; i++) {
+        final p = pts[i], q = i + 1 < pts.length ? pts[i + 1] : p;
+        final steps = max(1, (sqrt(p.distanceSquaredTo(q)) / (reach / 2)).ceil());
+        for (int t = 0; t <= steps; t++) {
+          final x = p.x + (q.x - p.x) * t / steps;
+          final y = p.y + (q.y - p.y) * t / steps;
+          owner[((x / reach).floor(), (y / reach).floor())] ??= k;
+        }
+      }
+    }
+    final out = [for (final _ in made) <double>[]];
+    final r2 = radius * radius;
+    for (int i = 0; i + 1 < grain.length; i += 2) {
+      final x = grain[i], y = grain[i + 1];
+      if (sqrDistanceToSegment(Offset(x, y), a, b) <= r2) continue;
+      final cx = (x / reach).floor(), cy = (y / reach).floor();
+      int? k;
+      for (int dy = -1; dy <= 1 && k == null; dy++) {
+        for (int dx = -1; dx <= 1 && k == null; dx++) {
+          k = owner[(cx + dx, cy + dy)];
+        }
+      }
+      if (k != null) out[k]..add(x)..add(y);
+    }
+    for (final (k, piece) in made.indexed) {
+      piece._pencilGrain = Float32List.fromList(out[k]);
+      piece._grainDone = null;
+    }
   }
 
   List<Stroke> _eraserPieces(

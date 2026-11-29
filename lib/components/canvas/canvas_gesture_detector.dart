@@ -566,15 +566,16 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// Moves the pages back into view after a pinch, see [_settle].
   late final _settleAnimation = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 150),
+    // as GoodNotes: a slow ease back, not a 150 ms tug that felt like a shove
+    duration: const Duration(milliseconds: 380),
   );
   var _settling = false;
 
   /// Corrects the transform if it's out of bounds: a page narrower than the
-  /// screen stays wholly on it, a wider one can't be scrolled past its
-  /// edges. Also while two fingers zoom: the page used to follow them off
-  /// screen and was pulled back in 150 ms when they lifted, a shove that got
-  /// harder the faster the pinch.
+  /// screen is kept in the middle, a wider one can't be scrolled past its
+  /// edges by more than a little room. While two fingers zoom it stretches
+  /// past them like rubber, harder the further, and eases back when they
+  /// lift ([_settle]), as in GoodNotes.
   void onTransformChanged() {
     InkCache.markMoving();
     final zoom = widget._transformationController.value.approxScale;
@@ -606,9 +607,19 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       });
     }
 
-    final (adjustmentX, adjustmentY) = _intoView(
+    var (adjustmentX, adjustmentY) = _intoView(
       widget._transformationController.value,
     );
+    if (InteractiveCanvasViewer.pinching) {
+      // past the edge by e, it shows as c·e/(c+e): the rubber band
+      double rubber(double needed, double viewport) {
+        final e = needed.abs(), c = viewport * 0.35;
+        return needed.sign * (e - c * e / (c + e));
+      }
+
+      adjustmentX = rubber(adjustmentX, containerBounds.maxWidth);
+      adjustmentY = rubber(adjustmentY, containerBounds.maxHeight);
+    }
     if (adjustmentX.abs() > 0.1 || adjustmentY.abs() > 0.1) {
       widget._transformationController.value.leftTranslateByDouble(
         adjustmentX,
@@ -642,14 +653,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
           translation.x,
           (length + Editor.gapBetweenPages * 3) * scale,
           width,
-          scale,
         ),
-        _keepInView(
-          translation.y,
-          height * scale,
-          containerBounds.maxHeight,
-          scale,
-        ),
+        _keepInView(translation.y, height * scale, containerBounds.maxHeight),
       );
     }
 
@@ -663,43 +668,51 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     );
     final margin = (width - (pagesWidth > 0 ? pagesWidth : width)) / 2;
     final shown = (pagesWidth > 0 ? pagesWidth : width) * scale;
-    final x = _keepInView(translation.x + margin * scale, shown, width, scale);
+    final x = _keepInView(translation.x + margin * scale, shown, width);
     // zoomed in, not past the top of the first page
     final y = scale >= 1 && translation.y > 0 ? -translation.y : 0.0;
     return (x, y);
   }
 
-  /// After a pinch: snaps to 100% if near it, and moves the pages into view
-  /// over a moment instead of all at once.
+  /// After a pinch: eases back over [_settleAnimation] from wherever the
+  /// fingers stretched it, as GoodNotes does: the zoom back inside its limits
+  /// (or to 100% when near it) about where the fingers last were, and the
+  /// pages into view.
   void _settle() {
     if (widget.board || !mounted) return;
     final controller = widget._transformationController;
-    final scale = controller.value.approxScale;
-    final diffFrom1 = (scale - 1).abs();
-    if (zoomLockedValue == null && diffFrom1 < 0.03 && diffFrom1 > 0.001) {
-      _settling = true;
-      resetZoom();
-      _settling = false;
+    final from = controller.value.clone();
+    final scale = from.approxScale;
+    final low = zoomLockedValue ?? CanvasGestureDetector.kMinScale;
+    final high = zoomLockedValue ?? CanvasGestureDetector.kMaxScale;
+    var target = scale.clamp(low, high);
+    if (zoomLockedValue == null && (target - 1).abs() < 0.03) target = 1;
+    var to = from;
+    if ((target - scale).abs() > 1e-6) {
+      final pivot = InteractiveCanvasViewer.lastZoomFocalPoint ??
+          Offset(containerBounds.maxWidth / 2, containerBounds.maxHeight / 2);
+      final p = Vector3(pivot.dx, pivot.dy, 0);
+      to = Matrix4.translation((from.getTranslation() - p) * (target / scale) + p)
+        ..scaleByDouble(target, target, target, 1);
     }
-    final (dx, dy) = _intoView(controller.value);
-    if (dx.abs() <= 0.5 && dy.abs() <= 0.5) return;
+    final (dx, dy) = _intoView(to);
+    to = to.clone()..leftTranslateByDouble(dx, dy, 0, 1);
+    final t0 = from.getTranslation(), t1 = to.getTranslation();
+    if ((target - scale).abs() < 1e-6 && (t1 - t0).length <= 0.5) return;
     _settling = true;
     _settleAnimation
       ..stop()
       ..value = 0;
-    // moved a step at a time, so a finger scrolling meanwhile moves them too
-    var done = 0.0;
     void step() {
-      if (InteractiveCanvasViewer.pinching) {
-        // zooming again: the fingers have it
+      if (InteractiveCanvasViewer.fingersDown) {
+        // touched again: the fingers have it
         _settleAnimation.stop();
         return;
       }
-      final t = Curves.easeOutCubic.transform(_settleAnimation.value);
-      final part = t - done;
-      done = t;
-      controller.value = controller.value.clone()
-        ..leftTranslateByDouble(dx * part, dy * part, 0, 1);
+      final e = Curves.easeOutCubic.transform(_settleAnimation.value);
+      final s = scale * pow(target / scale, e);
+      final t = t0 + (t1 - t0) * e;
+      controller.value = Matrix4.translation(t)..scaleByDouble(s, s, s, 1);
     }
 
     _settleAnimation.addListener(step);
@@ -713,27 +726,16 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     });
   }
 
+  /// Room that can show beside a page wider than the screen, at its edges.
+  static const _edgeRoom = 24.0;
+
   /// How far to move content of size [content] at [position] so it stays in a
-  /// viewport of size [viewport]. As in OneNote, the page goes where the
-  /// fingers take it and empty space can show beside it, up to half the
-  /// screen: it always reaches the screen's middle, so it can't get lost.
-  /// Pulled to the middle or to the screen's edges instead, a pinch at a
-  /// corner felt like the page was shoved. The range changes smoothly with
-  /// the zoom, so keeping it while pinching never jumps.
-  ///
-  /// At 100% there's none: a page that fits the screen stays put while
-  /// scrolling. It opens up smoothly as the zoom moves away from 100%.
-  static double _keepInView(
-    double position,
-    double content,
-    double viewport,
-    double scale,
-  ) {
-    final slack = viewport / 2 * min(1.0, (scale - 1).abs() / 0.25);
-    // at most [slack] of empty space at the start, the end too
-    final highest = max(slack, viewport - content);
-    final lowest = min(viewport - slack - content, 0.0);
-    if (position > highest) return highest - position;
+  /// viewport of size [viewport]: in the middle if it fits, otherwise with no
+  /// more than [_edgeRoom] of empty space at either edge.
+  static double _keepInView(double position, double content, double viewport) {
+    if (content <= viewport) return (viewport - content) / 2 - position;
+    if (position > _edgeRoom) return _edgeRoom - position;
+    final lowest = viewport - content - _edgeRoom;
     if (position < lowest) return lowest - position;
     return 0;
   }

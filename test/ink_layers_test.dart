@@ -36,14 +36,15 @@ final _yellow = const Color(0xFFFFD233).withAlpha(210);
 final _green = const Color(0xFF7ED957).withAlpha(210);
 final _pink = const Color(0xFFFF8FC8).withAlpha(210);
 
-/// Blue pen lines across, highlighters down, taking turns, each over the
-/// last: pen 1, highlighter 1, pen 2, highlighter 2, pen 3, highlighter 3.
+/// Blue shape lines across, highlighters down, taking turns, each over the
+/// last: line 1, highlighter 1, line 2, highlighter 2, line 3, highlighter 3.
+/// Shape lines, not pens: pens always go over highlighter (see the pens test below).
 List<Stroke> _staircase() => [
-  _line(.fountainPen, _blue, const Offset(60, 200), const Offset(640, 200)),
+  _line(.shapePen, _blue, const Offset(60, 200), const Offset(640, 200)),
   _line(.highlighter, _yellow, const Offset(150, 100), const Offset(150, 700)),
-  _line(.fountainPen, _blue, const Offset(60, 350), const Offset(640, 350)),
+  _line(.shapePen, _blue, const Offset(60, 350), const Offset(640, 350)),
   _line(.highlighter, _green, const Offset(300, 100), const Offset(300, 700)),
-  _line(.fountainPen, _blue, const Offset(60, 500), const Offset(640, 500)),
+  _line(.shapePen, _blue, const Offset(60, 500), const Offset(640, 500)),
   _line(.highlighter, _pink, const Offset(450, 100), const Offset(450, 700)),
 ];
 
@@ -157,8 +158,21 @@ void main() {
     final a = _line(.highlighter, _yellow, const Offset(90, 100), const Offset(310, 100));
     final b = _line(.highlighter, _green, const Offset(90, 110), const Offset(310, 110));
     expect(CanvasPainter.inkBands([pen, a, b], _page), [
-      [pen],
+      <Stroke>[],
       [a, b],
+      [pen],
+    ]);
+  });
+
+  test('pens stay over highlighter drawn on them later; others go under', () {
+    final pen = _line(.fountainPen, _blue, const Offset(100, 100), const Offset(300, 100));
+    final shape = _line(.shapePen, _blue, const Offset(100, 105), const Offset(300, 105));
+    final hl = _line(.highlighter, _yellow, const Offset(90, 100), const Offset(310, 100));
+    final far = _line(.ballpointPen, _blue, const Offset(100, 900), const Offset(300, 900));
+    expect(CanvasPainter.inkBands([pen, shape, far, hl], _page), [
+      [shape, far],
+      [hl],
+      [pen],
     ]);
   });
 
@@ -169,7 +183,8 @@ void main() {
         _line(.highlighter, _yellow, Offset(40, 60.0 + i * 120), Offset(310, 60.0 + i * 120)),
       ],
     ];
-    expect(CanvasPainter.inkBands(strokes, _page).length, 2);
+    // the highlighters in one layer, the pens over them in the next
+    expect(CanvasPainter.inkBands(strokes, _page).length, 3);
   });
 
   test('on a whiteboard-sized page the layers come out the same, quickly', () {

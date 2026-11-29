@@ -642,6 +642,13 @@ class CanvasPainter extends CustomPainter {
   /// layer on top there. So whatever is drawn later is on top, however
   /// often pen and highlighter take turns.
   ///
+  /// Except pens ([isPen]): they always go over the highlighter on them,
+  /// even one drawn later, so highlighting over writing doesn't wash it out
+  /// (a highlighter laid over a pen made it pale). As with a multiply blend,
+  /// the writing stays dark; a real multiply blend made every frame slow.
+  /// Pens are placed after everything else, each just over the top layer
+  /// where it is; pens away from any highlighter stay in the first layer.
+  ///
   /// Worked out on a coarse grid, oldest first, so it stays quick on a full
   /// page, and adding a stroke never moves the ones before it.
   @visibleForTesting
@@ -668,8 +675,13 @@ class CanvasPainter extends CustomPainter {
     final rows = max(1, (area.height / cell).ceil());
     // the top layer on each square, -1 for none
     final top = List.filled(columns * rows, -1);
+    final pens = <Stroke>[];
     for (final stroke in ordered) {
       final highlighter = stroke.toolId == .highlighter;
+      if (isPen(stroke)) {
+        pens.add(stroke);
+        continue;
+      }
       final bounds = stroke.bounds.inflate(stroke.options.size / 2);
       if (!bounds.isFinite) {
         bands[0].add(stroke);
@@ -704,8 +716,45 @@ class CanvasPainter extends CustomPainter {
         }
       }
     }
+    // pens last, over whatever is on them; they don't raise the layers for
+    // each other, so writing stays in as few layers as it can
+    for (final stroke in pens) {
+      final bounds = stroke.bounds.inflate(stroke.options.size / 2);
+      var base = -1;
+      if (bounds.isFinite) {
+        final x0 = ((bounds.left - area.left) / cell).floor().clamp(0, columns - 1);
+        final y0 = ((bounds.top - area.top) / cell).floor().clamp(0, rows - 1);
+        final x1 = ((bounds.right - area.left) / cell).floor().clamp(0, columns - 1);
+        final y1 = ((bounds.bottom - area.top) / cell).floor().clamp(0, rows - 1);
+        for (int y = y0; y <= y1; y++) {
+          for (int x = x0; x <= x1; x++) {
+            base = max(base, top[y * columns + x]);
+          }
+        }
+      }
+      final band = base < 0 ? 0 : (base.isEven ? base : base + 1);
+      while (bands.length <= band) {
+        bands.add([]);
+      }
+      bands[band].add(stroke);
+    }
+    // within a layer, in the order drawn: a filled shape drawn over writing
+    // still covers it
+    if (pens.isNotEmpty) {
+      final order = {for (final (i, stroke) in ordered.indexed) stroke: i};
+      for (final band in bands) {
+        band.sort((a, b) => order[a]!.compareTo(order[b]!));
+      }
+    }
     return bands;
   }
+
+  /// Pens, which highlighter never goes over ([inkBands]): not pencil,
+  /// shapes or tape.
+  static bool isPen(Stroke stroke) => switch (stroke.toolId) {
+    .fountainPen || .ballpointPen || .calligraphyPen || .brushPen => true,
+    _ => false,
+  };
 
   /// Highlighter strokes, over the ink ([_paintInk]), in a layer of their
   /// own over what's on [canvas].
@@ -1733,8 +1782,28 @@ class CurrentStrokePainter extends CanvasPainter {
     }
     final live = _liveStroke;
     _drawCurrentStroke(canvas, live);
+    if (live != null && live.toolId == .highlighter) _pensOver(canvas, live);
     if (live != null && stows.predictPen.value) _drawPredictedTail(canvas, live);
     _drawEraserRing(canvas);
+  }
+
+  /// The pens under the highlighter being drawn, drawn again over it: once
+  /// it's down they're over it ([CanvasPainter.inkBands]), so while it's
+  /// drawn too, instead of the writing going pale and then dark again the
+  /// moment the pen lifts.
+  void _pensOver(Canvas canvas, Stroke highlighter) {
+    final reach = highlighter.bounds.inflate(highlighter.options.size);
+    final pens = [
+      for (final stroke in page.strokes)
+        if (CanvasPainter.isPen(stroke) &&
+            stroke.layer == highlighter.layer &&
+            _isShown(stroke) &&
+            stroke.bounds.overlaps(reach))
+          stroke,
+    ];
+    if (pens.isEmpty) return;
+    CanvasPainter._drawScale = pixelScale ?? 1000;
+    _drawNonHighlighterStrokes(canvas, pens, live: true);
   }
 
   /// A short line where the pen is likely going ([Pen.predictTail]), fading

@@ -664,8 +664,9 @@ void main() {
     await s.shot('1_six_layers');
     expect(
       CanvasPainter.inkBands(s.page.strokes, s.page.size).length,
-      6,
-      reason: 'pen and highlighter three times over each other: six layers',
+      3,
+      reason: 'pen and highlighter three times over each other: the '
+          'highlighters in one layer, the pens over them',
     );
 
     // shape, highlighter, shape, highlighter
@@ -1148,7 +1149,7 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     await s.shot('1_written');
     final bands = CanvasPainter.inkBands(s.page.strokes, s.page.size);
-    expect(bands[0], containsAll(words), reason: 'words before it go under it');
+    expect(bands[2], containsAll(words), reason: 'pens stay over it');
     expect(bands[2], contains(after), reason: 'words after it go over it');
 
     // the precise eraser straight down through all of it

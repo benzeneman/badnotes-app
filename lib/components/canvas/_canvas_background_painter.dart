@@ -62,14 +62,17 @@ class CanvasBackgroundPainter extends CustomPainter {
     // own was thousands of calls a page, on every frame of a scroll.
     final batches = _batchesFor(backgroundPattern, size, lineHeight);
     for (final batch in batches) {
+      // Dots in step with their spacing, a little darker than lines: 3.5
+      // wide 24 apart on the default paper. They were 8 wide whatever the
+      // spacing, big blobs on fine dot paper.
       paint
         ..color = (batch.secondary ? secondaryColor : primaryColor).withValues(
-          alpha: preview ? 0.5 : 0.2,
+          alpha: preview ? 0.5 : (batch.lines ? 0.2 : 0.28),
         )
         ..strokeCap = batch.lines ? StrokeCap.butt : StrokeCap.round
         ..strokeWidth = batch.lines
             ? lineThickness.toDouble()
-            : lineThickness * 8 / 3;
+            : max(2.0, lineHeight * 3.5 / 24);
       canvas.drawRawPoints(
         batch.lines ? ui.PointMode.lines : ui.PointMode.points,
         batch.points,

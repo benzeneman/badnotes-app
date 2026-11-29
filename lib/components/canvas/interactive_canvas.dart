@@ -684,7 +684,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
 
   // Return a new matrix representing the given matrix after applying the given
   // scale.
-  Matrix4 _matrixScale(Matrix4 matrix, double scale) {
+  Matrix4 _matrixScale(Matrix4 matrix, double scale, {bool stretch = false}) {
     if (scale == 1.0) {
       return matrix.clone();
     }
@@ -702,10 +702,11 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         _viewport.height / _boundaryRect.height,
       ),
     );
+    // fingers can stretch it a little past the limits ([_stretched])
     final double clampedTotalScale = clampDouble(
       totalScale,
-      widget.minScale,
-      widget.maxScale,
+      stretch ? widget.minScale * 0.6 : widget.minScale,
+      stretch ? widget.maxScale * 1.4 : widget.maxScale,
     );
     final double clampedScale = clampedTotalScale / currentScale;
     return matrix.clone()
@@ -751,6 +752,18 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
   }
 
   bool isCurrentGestureADrawGesture = false;
+
+  /// [raw], the zoom the fingers ask for, past [InteractiveCanvasViewer.minScale]
+  /// or [InteractiveCanvasViewer.maxScale] only a little and harder the
+  /// further, like rubber; it eases back once they lift. Not when the zoom
+  /// is locked (both limits the same).
+  double _stretched(double raw) {
+    final low = widget.minScale, high = widget.maxScale;
+    if (low >= high) return raw;
+    if (raw > high) return high * math.pow(raw / high, 0.3);
+    if (raw < low) return low * math.pow(raw / low, 0.3);
+    return raw;
+  }
 
   /// Whether this two-finger gesture has started zooming: from then on it
   /// zooms around the fingers, instead of scrolling.
@@ -851,7 +864,7 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         // details.scale gives us the amount to change the scale as of the
         // start of this gesture, so calculate the amount to scale as of the
         // previous call to _onScaleUpdate.
-        final double desiredScale = _scaleStart! * details.scale;
+        final double desiredScale = _stretched(_scaleStart! * details.scale);
         final double scaleChange = desiredScale / scale;
         // Two fingers zoom around themselves from their first move: the
         // point of the page that was under them stays under them, exactly.
@@ -862,7 +875,11 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         // zoom began. Neither axis is locked while zooming.
         InteractiveCanvasViewer.pinching = true;
         _currentAxis = null;
-        final scaled = _matrixScale(_transformer.value, scaleChange);
+        final scaled = _matrixScale(
+          _transformer.value,
+          scaleChange,
+          stretch: true,
+        );
         final focalPointSceneScaled = MatrixUtils.transformPoint(
           Matrix4.inverted(scaled),
           details.localFocalPoint,

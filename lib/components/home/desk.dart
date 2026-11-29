@@ -1176,30 +1176,13 @@ class _EditFolderState extends State<_EditFolder> {
             ],
           ),
           label('Icon', _style.icon?.label ?? 'None'),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _IconChoice(
-                selected: _style.icon == null,
-                onTap: () => setState(() => _style = _style.copyWith(noIcon: true)),
-                child: Text(
-                  'None',
-                  style: BnType.micro.copyWith(color: colors.muted),
-                ),
-              ),
-              for (final icon in BnFolderIcon.all)
-                _IconChoice(
-                  selected: _style.icon == icon,
-                  onTap: () =>
-                      setState(() => _style = _style.copyWith(icon: icon)),
-                  child: BnPathIcon(
-                    icon.path,
-                    size: 18,
-                    color: _style.icon == icon ? colors.accent : colors.text2,
-                  ),
-                ),
-            ],
+          FolderIconPicker(
+            selected: _style.icon,
+            onChanged: (icon) => setState(
+              () => _style = icon == null
+                  ? _style.copyWith(noIcon: true)
+                  : _style.copyWith(icon: icon),
+            ),
           ),
           const SizedBox(height: 22),
           Row(
@@ -1239,6 +1222,41 @@ class _EditFolderState extends State<_EditFolder> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// "None" and every [BnFolderIcon], to pick a folder's icon: in the new
+/// folder and edit folder dialogs.
+class FolderIconPicker extends StatelessWidget {
+  const new({super.key, required this.selected, required this.onChanged});
+
+  final BnFolderIcon? selected;
+  final ValueChanged<BnFolderIcon?> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = BadNotesColors.of(context);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        _IconChoice(
+          selected: selected == null,
+          onTap: () => onChanged(null),
+          child: Text('None', style: BnType.micro.copyWith(color: colors.muted)),
+        ),
+        for (final icon in BnFolderIcon.all)
+          _IconChoice(
+            selected: selected == icon,
+            onTap: () => onChanged(icon),
+            child: BnPathIcon(
+              icon.path,
+              size: 18,
+              color: selected == icon ? colors.accent : colors.text2,
+            ),
+          ),
+      ],
     );
   }
 }

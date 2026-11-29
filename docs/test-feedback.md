@@ -27,3 +27,9 @@ Kept for the Play production-access form.
 | 2026-11-29 | Owner | Asked for in-note search to look like the home search | It opens as the same card popping in at the top | next |
 | 2026-11-29 | Owner | Pinch zoom shoved the page when the fingers lifted, harder the faster the pinch | The page follows the fingers like OneNote, with up to half a screen of room beside it, kept while pinching so nothing moves on lift | next |
 | 2026-11-29 | Owner | The pen lagged on quick notes compared with the editor | The line's end stays on the pen, and only the live line repaints while writing | next |
+| 2026-11-29 | Owner | Asked for GoodNotes-like pinch zoom | Past the zoom limits and the page's edges it stretches like rubber while pinching, then eases back over 380 ms; a little room shows beside a wide page | next |
+| 2026-11-29 | Owner | New folder had no icon choice, and its preview didn't look like a folder | Icon picker and the real folder tile as the preview, as in Edit folder | next |
+| 2026-11-29 | Owner | A highlighter over pen writing made it pale | Pens always show over highlighter, also while the highlighter is being drawn | next |
+| 2026-11-29 | Owner | The precise eraser on pencil left clumps of specks, the grains moved about while erasing, and it lagged | Bits shorter than the line is wide go; pieces keep the line's own grains, less those under the eraser, instead of making them again | next |
+| 2026-11-29 | Owner | Dragging the floating toolbar lagged, with a big ghost box and the bar popping in on a side | Held, it shrinks into a small round pen with the tool on it; a thin line shows where it will sit; dropped, it glides there and opens into the bar | next |
+| 2026-11-29 | Owner | Dot paper's dots were big and far apart | The default dot grid is 24 apart with 3.5-wide dots; dots are sized to their spacing on every dot paper | next |
