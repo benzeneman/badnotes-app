@@ -1092,45 +1092,23 @@ class CanvasPainter extends CustomPainter {
   }) {
     final holes = stroke.holes;
     if (holes.isEmpty) return draw();
+    final bounds = stroke.bounds.inflate(stroke.options.size + 2);
     if (area case final only?) {
-      // Only [area] is drawn (a tile, or where the eraser has been): only
-      // the holes there are cut, fresh. All of a big stroke's holes, taken
-      // out of its outline on every move of the eraser, took 50-130 ms.
-      final there = only.intersect(
-        stroke.bounds.inflate(stroke.options.size + 2),
-      );
+      // Only [area] is drawn (a tile, or where the eraser has been). The
+      // holes are cut out of the whole stroke once, grown hole by hole and
+      // kept ([keptRegion]), then clipped to [area]; rebuilt fresh over every
+      // hole on every frame instead, a page erased over took the GPU 50-130
+      // ms a stroke a frame, all through erasing and zooming.
+      final there = only.intersect(bounds);
       if (there.isEmpty) return;
-      final clip = LagRecorder.span('hole clip in an area', () {
-        final cut = Path();
-        var any = false;
-        for (final hole in holes) {
-          final circle = Rect.fromCircle(
-            center: hole.center,
-            radius: hole.radius,
-          );
-          if (!circle.overlaps(there)) continue;
-          cut.addOval(circle);
-          any = true;
-        }
-        return any
-            ? Path.combine(
-                PathOperation.difference,
-                Path()..addRect(there),
-                cut,
-              )
-            : null;
-      });
+      final kept = stroke.keptRegion(bounds);
       canvas.save();
-      if (clip != null) {
-        canvas.clipPath(clip);
-      } else {
-        canvas.clipRect(there);
-      }
+      canvas.clipRect(there);
+      if (kept != null) canvas.clipPath(kept);
       draw();
       canvas.restore();
       return;
     }
-    final bounds = stroke.bounds.inflate(stroke.options.size + 2);
     final kept = stroke.keptRegion(bounds);
     if (kept != null) {
       canvas.save();
