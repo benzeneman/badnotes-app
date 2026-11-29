@@ -633,7 +633,10 @@ class CanvasPainter extends CustomPainter {
           canvas.saveLayer(holesArea, Paint());
           canvas.clipRect(holesArea, doAntiAlias: false);
           drawImage(image);
-          _cutNewHoles(canvas, highlighter.newHoles);
+          LagRecorder.span(
+            'highlighter holes clear',
+            () => _cutNewHoles(canvas, highlighter.newHoles),
+          );
           canvas.restore();
         } else if (highlighter.inHole.isEmpty && highlighter.over.isEmpty) {
           drawLayer(highlighter, (_, _) {});
@@ -641,9 +644,12 @@ class CanvasPainter extends CustomPainter {
           // the image and the strokes not in it yet, as one layer, so the
           // newest is on top and eraser holes go through all of them
           canvas.saveLayer(Offset.zero & page.size, Paint());
-          drawLayer(
-            highlighter,
-            (strokes, _) => _highlighterLayer(canvas, strokes),
+          LagRecorder.span(
+            'highlighter layer rebuilt',
+            () => drawLayer(
+              highlighter,
+              (strokes, _) => _highlighterLayer(canvas, strokes),
+            ),
           );
           canvas.restore();
         }
@@ -1094,22 +1100,29 @@ class CanvasPainter extends CustomPainter {
         stroke.bounds.inflate(stroke.options.size + 2),
       );
       if (there.isEmpty) return;
-      final cut = Path();
-      var any = false;
-      for (final hole in holes) {
-        final circle = Rect.fromCircle(
-          center: hole.center,
-          radius: hole.radius,
-        );
-        if (!circle.overlaps(there)) continue;
-        cut.addOval(circle);
-        any = true;
-      }
+      final clip = LagRecorder.span('hole clip in an area', () {
+        final cut = Path();
+        var any = false;
+        for (final hole in holes) {
+          final circle = Rect.fromCircle(
+            center: hole.center,
+            radius: hole.radius,
+          );
+          if (!circle.overlaps(there)) continue;
+          cut.addOval(circle);
+          any = true;
+        }
+        return any
+            ? Path.combine(
+                PathOperation.difference,
+                Path()..addRect(there),
+                cut,
+              )
+            : null;
+      });
       canvas.save();
-      if (any) {
-        canvas.clipPath(
-          Path.combine(PathOperation.difference, Path()..addRect(there), cut),
-        );
+      if (clip != null) {
+        canvas.clipPath(clip);
       } else {
         canvas.clipRect(there);
       }

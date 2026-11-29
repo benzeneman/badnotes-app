@@ -197,17 +197,24 @@ class Stroke {
       _keptHoles = 0;
     }
     if (_keptHoles < _holes.length) {
-      final cut = Path();
-      for (int i = _keptHoles; i < _holes.length; i++) {
-        final h = _holes[i];
-        cut.addOval(Rect.fromCircle(center: h.center, radius: h.radius));
-      }
-      try {
-        _kept = Path.combine(PathOperation.difference, _kept!, cut);
-      } catch (e) {
+      final from = _keptHoles;
+      final combined = LagRecorder.span('kept region around holes', () {
+        final cut = Path();
+        for (int i = from; i < _holes.length; i++) {
+          final h = _holes[i];
+          cut.addOval(Rect.fromCircle(center: h.center, radius: h.radius));
+        }
+        try {
+          return Path.combine(PathOperation.difference, _kept!, cut);
+        } catch (e) {
+          return null;
+        }
+      });
+      if (combined == null) {
         _keptFailed = true;
         return null;
       }
+      _kept = combined;
       _keptHoles = _holes.length;
     }
     return _kept;
