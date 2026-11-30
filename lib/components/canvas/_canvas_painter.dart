@@ -451,8 +451,13 @@ class CanvasPainter extends CustomPainter {
         // screen drawn as it is, sharp at any zoom, instead of an image
         // stretched (blurry) meanwhile. The pens are triangles worked out
         // once, quick for the GPU however many there are.
+        // Not while scrolling or zooming, though: then every frame drew all
+        // the strokes on screen as vectors (a scribbled page's hundreds of
+        // holed pieces, 27-57 ms of GPU a frame). The page's image, and
+        // coarser tiles, shown stretched below instead; sharp tiles come
+        // once it stops.
         final area = visible.inflate(8 / scale);
-        if (_quickToDraw(area)) {
+        if (!InkCache.moving.value && _quickToDraw(area)) {
           canvas.save();
           canvas.clipRect(area);
           drawArea(canvas, scale, area);
@@ -628,7 +633,10 @@ class CanvasPainter extends CustomPainter {
             canvas.clipPath(hole, doAntiAlias: false);
             // where strokes changed: only there (a big stroke's pieces
             // there, the eraser's holes there)
-            drawStrokes(layer.inHole, hole.getBounds());
+            LagRecorder.span(
+              'ink changes drawn live',
+              () => drawStrokes(layer.inHole, hole.getBounds()),
+            );
             canvas.restore();
           }
           drawStrokes(layer.over, null);

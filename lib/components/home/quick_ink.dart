@@ -1,3 +1,4 @@
+import 'dart:ui' as ui;
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -128,18 +129,55 @@ class BoardStroke {
 /// Draws [ink] on a note as wide as the canvas: highlighters first, under
 /// the pens. Give it a new list when the ink changes: it repaints only then.
 class BoardInkPainter extends CustomPainter {
-  const new(this.ink);
+  const new(this.ink, {this.sharpness = 1});
 
   final List<BoardStroke> ink;
 
-  @override
-  void paint(Canvas canvas, Size size) {
+  /// Pixels per screen pixel of the picture kept: more where the note can be
+  /// zoomed (the composer), so it stays sharp.
+  final double sharpness;
+
+  /// The ink drawn once into a picture, per list of lines and size: drawing
+  /// every line's path again whenever the layer was drawn kept the GPU busy
+  /// (no raster cache on Impeller), and lagged the pen beside it.
+  static final _pictures = Expando<(Size, double, ui.Image)>('quick ink');
+
+  void _draw(Canvas canvas, Size size) {
     for (final highlighters in [true, false]) {
       for (final stroke in ink) {
         if ((stroke.tool == QuickTool.highlighter) != highlighters) continue;
         stroke.paint(canvas, size.width);
       }
     }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (ink.isEmpty || size.isEmpty) return;
+    final ratio =
+        ui.PlatformDispatcher.instance.views.first.devicePixelRatio *
+        sharpness;
+    var kept = _pictures[ink];
+    if (kept == null || kept.$1 != size || kept.$2 != ratio) {
+      kept?.$3.dispose();
+      final recorder = ui.PictureRecorder();
+      final c = Canvas(recorder)..scale(ratio);
+      _draw(c, size);
+      final picture = recorder.endRecording();
+      final image = picture.toImageSync(
+        (size.width * ratio).ceil(),
+        (size.height * ratio).ceil(),
+      );
+      picture.dispose();
+      _pictures[ink] = kept = (size, ratio, image);
+    }
+    final image = kept.$3;
+    canvas.drawImageRect(
+      image,
+      Offset.zero & Size(image.width.toDouble(), image.height.toDouble()),
+      Offset.zero & size,
+      Paint()..filterQuality = FilterQuality.medium,
+    );
   }
 
   @override
@@ -320,7 +358,9 @@ class _QuickInkPadState extends State<QuickInkPad> {
         fit: StackFit.expand,
         children: [
           RepaintBoundary(
-            child: CustomPaint(painter: BoardInkPainter(widget.ink)),
+            child: CustomPaint(
+              painter: BoardInkPainter(widget.ink, sharpness: 2),
+            ),
           ),
           // its own layer: a move repaints only the line, not the note
           RepaintBoundary(child: CustomPaint(painter: _LivePainter(_live))),

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:badnotes/components/theming/badnotes_theme.dart';
 import 'package:badnotes/components/theming/badnotes_tokens.dart';
@@ -321,12 +322,14 @@ class BnCoverFrame extends StatelessWidget {
         ? Duration.zero
         : BnMotion.fast;
     return RepaintBoundary(
-      child: AnimatedContainer(
+      // the soft shadow from a picture blurred once ([_CoverShadow]): blurred
+      // again for every cover on every frame, it slowed the desk's scrolling
+      child: CustomPaint(
+        painter: const _CoverShadow(),
+        child: AnimatedContainer(
         duration: BnMotion.fast,
         curve: BnMotion.curve,
         decoration: BoxDecoration(
-          // Even corners for the soft shadow: the GPU draws those directly,
-          // but blurred the cover's uneven corners afresh on every frame.
           // The selection ring keeps the cover's shape.
           borderRadius: selected
               ? BnRadius.cover
@@ -336,7 +339,6 @@ class BnCoverFrame extends StatelessWidget {
               BoxShadow(color: colors.desk, spreadRadius: 2),
               BoxShadow(color: colors.accent, spreadRadius: 4),
             ],
-            ...BnShadows.cover,
           ],
         ),
         child: ClipRRect(
@@ -434,8 +436,60 @@ class BnCoverFrame extends StatelessWidget {
           ),
         ),
       ),
+      ),
     );
   }
+}
+
+/// The covers' soft shadow ([BnShadows.cover]) blurred once into a small
+/// picture and stretched around each cover by its nine slices, instead of
+/// blurred afresh for every cover on every frame.
+class _CoverShadow extends CustomPainter {
+  const _CoverShadow();
+
+  static const _pad = 24.0, _box = 24.0, _radius = 8.0;
+  static ui.Image? _image;
+
+  static ui.Image get _picture => _image ??= () {
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    final box = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(_pad, _pad, _box, _box),
+      const Radius.circular(_radius),
+    );
+    for (final s in BnShadows.cover) {
+      canvas.drawRRect(
+        box.shift(s.offset),
+        Paint()
+          ..color = s.color
+          ..maskFilter = MaskFilter.blur(BlurStyle.normal, s.blurSigma),
+      );
+    }
+    final picture = recorder.endRecording();
+    const side = (_pad * 2 + _box);
+    final image = picture.toImageSync(side.toInt(), side.toInt());
+    picture.dispose();
+    return image;
+  }();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    canvas.drawImageNine(
+      _picture,
+      const Rect.fromLTWH(
+        _pad + _radius,
+        _pad + _radius,
+        _box - 2 * _radius,
+        _box - 2 * _radius,
+      ),
+      Rect.fromLTWH(-_pad, -_pad, size.width + 2 * _pad, size.height + 2 * _pad),
+      Paint(),
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CoverShadow old) => false;
 }
 
 /// A notebook on the desk: the cover (3:4) and under it the title and a

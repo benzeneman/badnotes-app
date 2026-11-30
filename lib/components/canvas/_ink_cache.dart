@@ -600,7 +600,11 @@ class _Tiles {
           continue;
         }
         if (!tile.making) wanted.add(tile);
-        if (tile.image != null) {
+        // While scrolling or zooming, not: tiles aren't made again then, and
+        // every changed tile on screen was drawn as vectors on every frame.
+        // A coarser tile showing the ink as it is, or the page's image (its
+        // changes baked in within ~100 ms), stretched, instead.
+        if (tile.image != null && !InkCache.moving.value) {
           // erased, moved or undone there: the ink there as it is, till it's
           // made again (a coarser tile would blur it for a moment)
           draws.add((
@@ -1335,19 +1339,39 @@ class _InkImage {
   }
 
   void _scheduleBake(int loose) {
-    _bakeTimer?.cancel();
     if (loose == 0 && _dirty.isEmpty && _latest.length == _strokes.length) {
+      _bakeTimer?.cancel();
       return;
     }
     // Strokes changed in place (the precise eraser's holes, an undo) bake
     // soon, so a pinch right after isn't drawn from an image without them;
     // strokes only added on top wait longer, so writing doesn't bake every
     // few letters.
-    _bakeTimer = Timer(
-      Duration(milliseconds: loose >= _maxLoose || _dirty.isNotEmpty ? 90 : 450),
-      _bake,
-    );
+    final soon = loose >= _maxLoose || _dirty.isNotEmpty;
+    // A timer already running is kept, not put off again: this is called on
+    // every paint, and put off by each move of the eraser (or each frame of
+    // a scroll) the bake never came while it went on. The changed squares
+    // then piled up, and every piece of a scribble in them was drawn again
+    // as vectors on every frame: 17-40 ms of GPU a frame erasing a full
+    // page. Baked every ~90 ms instead, only the last few moves' squares are
+    // drawn live. Strokes added on top still put it off, once for each new
+    // stroke (not each paint), so writing doesn't bake every few letters.
+    final running = _bakeTimer?.isActive ?? false;
+    if (running && (_bakeSoon || (!soon && loose == _bakeLoose))) return;
+    _bakeTimer?.cancel();
+    _bakeSoon = soon;
+    _bakeLoose = loose;
+    _bakeTimer = Timer(Duration(milliseconds: soon ? 90 : 450), _bake);
   }
+
+  /// Whether [_bakeTimer] is the short one, see [_scheduleBake].
+  var _bakeSoon = false;
+  var _bakeLoose = 0;
+
+  /// Whether a bake is being made in the background: another is not started
+  /// meanwhile (from the same image, it would be thrown away as it landed);
+  /// the one landing paints, and the paint asks for the next.
+  var _baking = false;
 
   /// New holes go into the image while erasing too, a few times a second, so
   /// the ones cleared on screen stay few. The timer isn't put off by each
@@ -1361,6 +1385,11 @@ class _InkImage {
   void _bake() {
     final old = _image, key = _key, draw = _draw;
     if (old == null || key == null || draw == null) return;
+    if (_baking) {
+      // after the one being made lands
+      _bakeTimer = Timer(const Duration(milliseconds: 30), _bake);
+      return;
+    }
     final strokes = List.of(_latest);
     final grown = _grown, cutHoles = _holesCut;
     if (grown.isNotEmpty && cutHoles != null) {
@@ -1374,6 +1403,7 @@ class _InkImage {
       final versions = [for (final stroke in strokes) stroke.version];
       final looks = _looksOf(strokes);
       LagRecorder.addSpan('holes into the image (background)', 0);
+      _baking = true;
       picture
           .toImage(old.width, old.height)
           .then((image) {
@@ -1396,7 +1426,10 @@ class _InkImage {
               stack,
             );
           })
-          .whenComplete(picture.dispose);
+          .whenComplete(() {
+            _baking = false;
+            picture.dispose();
+          });
       return;
     }
     final dirty = _dirty;
@@ -1438,6 +1471,7 @@ class _InkImage {
       picture = recorder.endRecording();
     }
     LagRecorder.addSpan('changes into the image (background)', 0);
+    _baking = true;
     picture
         .toImage(old.width, old.height)
         .then((image) {
@@ -1460,7 +1494,10 @@ class _InkImage {
         .catchError((Object e, StackTrace stack) {
           InkCache.log.warning('Baking ink in the background failed', e, stack);
         })
-        .whenComplete(picture.dispose);
+        .whenComplete(() {
+          _baking = false;
+          picture.dispose();
+        });
   }
 
   /// Whether [strokes] starts with the strokes on the image, all unchanged.
