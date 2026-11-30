@@ -549,7 +549,13 @@ class _Tile {
     };
     for (final stroke in same) {
       for (final hole in cut) {
-        if (stroke.touchedBy(hole.center, hole.center, hole.radius)) {
+        // Already cut there (the eraser going back over a spot: [Stroke.addHole]
+        // leaves the hole out, so the stroke gets no new holes): clearing it
+        // takes nothing more of it. Counted as not cut, every move back over
+        // highlighters (which pile on each other) drew the tile's strokes
+        // again, their highlighter layer and all.
+        if (stroke.touchedBy(hole.center, hole.center, hole.radius) &&
+            !stroke.hasHoleCovering(hole.center, hole.radius)) {
           return null;
         }
       }
