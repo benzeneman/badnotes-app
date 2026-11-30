@@ -760,8 +760,17 @@ class CanvasPainter extends CustomPainter {
     final rows = max(1, (area.height / cell).ceil());
     // the top layer on each square, -1 for none
     final top = List.filled(columns * rows, -1);
+    // Pens always go over the highlighter on them, even one drawn later, so
+    // highlighting over writing doesn't wash it out: placed after everything,
+    // each over the top layer where it is (see below). They don't raise the
+    // layers for each other, so writing stays in as few layers as it can.
+    final pens = <Stroke>[];
     for (final stroke in ordered) {
       final highlighter = stroke.toolId == .highlighter;
+      if (isPen(stroke)) {
+        pens.add(stroke);
+        continue;
+      }
       final bounds = stroke.bounds.inflate(stroke.options.size / 2);
       if (!bounds.isFinite) {
         bands[0].add(stroke);
@@ -802,8 +811,55 @@ class CanvasPainter extends CustomPainter {
         }
       }
     }
+    // pens last, over whatever is on them; they don't raise the layers for
+    // each other, so writing stays in as few layers as it can
+    for (final stroke in pens) {
+      final bounds = stroke.bounds.inflate(stroke.options.size / 2);
+      var base = -1;
+      if (bounds.isFinite) {
+        final x0 = ((bounds.left - area.left) / cell).floor().clamp(
+          0,
+          columns - 1,
+        );
+        final y0 = ((bounds.top - area.top) / cell).floor().clamp(0, rows - 1);
+        final x1 = ((bounds.right - area.left) / cell).floor().clamp(
+          0,
+          columns - 1,
+        );
+        final y1 = ((bounds.bottom - area.top) / cell).floor().clamp(
+          0,
+          rows - 1,
+        );
+        for (int y = y0; y <= y1; y++) {
+          for (int x = x0; x <= x1; x++) {
+            base = max(base, top[y * columns + x]);
+          }
+        }
+      }
+      // over the top layer where it is, in an ink (even) band
+      final band = base < 0 ? 0 : (base.isEven ? base : base + 1);
+      while (bands.length <= band) {
+        bands.add([]);
+      }
+      bands[band].add(stroke);
+    }
+    // within a layer, in the order drawn: a filled shape drawn over writing
+    // still covers it
+    if (pens.isNotEmpty) {
+      final order = {for (final (i, stroke) in ordered.indexed) stroke: i};
+      for (final band in bands) {
+        band.sort((a, b) => order[a]!.compareTo(order[b]!));
+      }
+    }
     return bands;
   }
+
+  /// Pens, which highlighter never goes over ([inkBands]): the four pens,
+  /// not pencil, shapes or tape.
+  static bool isPen(Stroke stroke) => switch (stroke.toolId) {
+    .fountainPen || .ballpointPen || .calligraphyPen || .brushPen => true,
+    _ => false,
+  };
 
   /// Highlighter strokes, over the ink ([_paintInk]), in a layer of their
   /// own over what's on [canvas].
@@ -1892,8 +1948,30 @@ class CurrentStrokePainter extends CanvasPainter {
     for (final stroke in page.replayPartial) {
       _drawCurrentStroke(canvas, stroke);
     }
-    _drawCurrentStroke(canvas, _liveStroke);
+    final live = _liveStroke;
+    _drawCurrentStroke(canvas, live);
+    // pens go over the highlighter on them ([CanvasPainter.inkBands]); while a
+    // highlighter is being drawn, draw those pens over it too, so the writing
+    // under it doesn't go pale and then dark again the moment the pen lifts
+    if (live != null && live.toolId == .highlighter) _pensOver(canvas, live);
     _drawEraserRing(canvas);
+  }
+
+  /// The pens under the highlighter being drawn, drawn again over it (see
+  /// [_paintCurrent]).
+  void _pensOver(Canvas canvas, Stroke highlighter) {
+    final reach = highlighter.bounds.inflate(highlighter.options.size);
+    final pens = [
+      for (final stroke in page.strokes)
+        if (CanvasPainter.isPen(stroke) &&
+            stroke.layer == highlighter.layer &&
+            _isShown(stroke) &&
+            stroke.bounds.overlaps(reach))
+          stroke,
+    ];
+    if (pens.isEmpty) return;
+    CanvasPainter._drawScale = pixelScale ?? 1000;
+    _drawNonHighlighterStrokes(canvas, pens, live: true);
   }
 
   /// A round marker showing what the eraser covers, the same size on screen
