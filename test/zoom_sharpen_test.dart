@@ -78,11 +78,29 @@ int _differing(Uint8List a, Uint8List b, {int tolerance = 24}) {
   return count;
 }
 
+/// Waits (up to about 1.5 s) until the ink shown at [zoom] is within
+/// [allowed] pixels of [sharp]: tiles come after the gesture stops.
+Future<void> _sharpSoon(
+  EditorPage page,
+  InkCache cache,
+  double zoom,
+  Uint8List sharp,
+  int allowed,
+) async {
+  var differing = 0;
+  for (int i = 0; i < 25; i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    differing = _differing(await _pixels(page, cache, zoom), sharp);
+    if (differing < allowed && !InkCache.moving.value) return;
+  }
+  fail('not sharp after the pinch stopped: $differing pixels differ');
+}
+
 void main() {
   // edges compared at different sizes: see [Stroke.inkAsTriangles]
   setUp(() => Stroke.inkAsTriangles = false);
   tearDown(() => Stroke.inkAsTriangles = true);
-  testWidgets('zoomed in a lot while pinching, the ink is made sharp in the '
+  testWidgets('zoomed in a lot, stretched while pinching, then made sharp in the '
       'background, not left stretched', (tester) async {
     await tester.runAsync(() async {
       final page = EditorPage();
@@ -105,9 +123,9 @@ void main() {
       page.visibleArea.value = const Rect.fromLTWH(200, 250, 100, 70);
       await _pixels(page, cache, 1);
 
-      // the fingers start zooming: in to 2x. While moving, the first frame
-      // shows the 1x image stretched (no strokes drawn as vectors on a
-      // frame); sharp tiles are made in the background meanwhile.
+      // the fingers start zooming: in to 2x. While moving, the 1x image is
+      // shown stretched (no strokes drawn as vectors on a frame, and no tile
+      // made while moving: they cost 30-125 ms frames on the tablet).
       InkCache.markMoving();
       await _pixels(page, cache, 2);
       // every stroke drawn as it is
@@ -116,22 +134,17 @@ void main() {
       // differently, but nothing like a stretched image
       const blurry = 600;
 
-      // a moment later, still pinching
+      // a moment later, still pinching: still the stretched image
       await Future<void>.delayed(const Duration(milliseconds: 60));
       InkCache.markMoving();
-      final later = await _pixels(page, cache, 2);
+      await _pixels(page, cache, 2);
       expect(InkCache.moving.value, isTrue);
-      expect(
-        _differing(later, sharp),
-        lessThan(blurry ~/ 10),
-        reason: 'sharp while still zooming ($blurry stretched)',
-      );
 
-      // the fingers lift: the whole page is made at 2x in the background, and
-      // it all stays sharp meanwhile and after
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      // the fingers lift: sharp tiles are made in the background, and once
+      // sharp it all stays sharp
+      await _sharpSoon(page, cache, 2, sharp, blurry ~/ 10);
       expect(InkCache.moving.value, isFalse);
-      for (int i = 0; i < 4; i++) {
+      for (int i = 0; i < 3; i++) {
         final shown = await _pixels(page, cache, 2);
         expect(_differing(shown, sharp), lessThan(blurry ~/ 10));
         await Future<void>.delayed(const Duration(milliseconds: 60));
@@ -201,8 +214,7 @@ void main() {
       expect(cache.canHold(page.size, zoom), isFalse);
       await _pixels(page, cache, 1);
 
-      // first frame of the pinch: stretched while moving, tiles made in
-      // the background
+      // the pinch: stretched while moving, no tile made until it stops
       InkCache.markMoving();
       await _pixels(page, cache, zoom);
       final sharp = await _pixels(page, null, zoom);
@@ -210,13 +222,11 @@ void main() {
 
       await Future<void>.delayed(const Duration(milliseconds: 100));
       InkCache.markMoving();
-      final later = await _pixels(page, cache, zoom);
+      await _pixels(page, cache, zoom);
       expect(InkCache.moving.value, isTrue);
-      expect(
-        _differing(later, sharp),
-        lessThan(blurry ~/ 10),
-        reason: 'sharp while still zooming ($blurry soft)',
-      );
+
+      // the fingers lift: the part on screen is made sharp in the background
+      await _sharpSoon(page, cache, zoom, sharp, blurry ~/ 10);
 
       // scrolled along: the new part is made too
       page.visibleArea.value = const Rect.fromLTWH(330, 250, 100, 70);
