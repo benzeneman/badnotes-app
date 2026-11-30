@@ -339,6 +339,9 @@ class EditorState extends State<Editor> {
     currentTool = before;
   }
 
+  /// The header's tools have shown once since the note opened.
+  bool _headerToolsShown = false;
+
   @override
   void initState() {
     EditorSignals.covered.addListener(_onCovered);
@@ -5603,6 +5606,12 @@ class EditorState extends State<Editor> {
           ),
         ),
       );
+      if (!_headerToolsShown && (docked || _toolsInHeader(context))) {
+        // shown at once on opening; animated from the next change on
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _headerToolsShown = true,
+        );
+      }
       final controls = DecoratedBox(
         decoration: BoxDecoration(
           color: colors.surface,
@@ -5618,8 +5627,12 @@ class EditorState extends State<Editor> {
             title: KeyedSubtree(
               key: _headerTitleKey,
               child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              reverseDuration: BnMotion.fast,
+              // no grow-in when the note opens: only once the tools have
+              // shown does moving them in or out animate
+              duration: _headerToolsShown
+                  ? const Duration(milliseconds: 260)
+                  : Duration.zero,
+              reverseDuration: _headerToolsShown ? BnMotion.fast : Duration.zero,
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeIn,
               transitionBuilder: (child, animation) => FadeTransition(

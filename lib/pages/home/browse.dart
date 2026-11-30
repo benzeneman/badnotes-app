@@ -834,8 +834,8 @@ class _BrowsePageState extends State<BrowsePage> {
             context,
             constraints.crossAxisExtent,
           );
-          final tileHeight =
-              tileWidth * 0.78 + 10 + MediaQuery.textScalerOf(context).scale(40);
+          // a folder lying as usual, its name and count on its front
+          final tileHeight = tileWidth * 0.78;
           final list = stows.homeLayout.value == HomeLayout.list;
           // on the desk, one row and "See all"
           final shown = onDesk && folders.length > columns - 1
@@ -905,12 +905,12 @@ class _BrowsePageState extends State<BrowsePage> {
                       ),
                     );
                   }
-                  return DeskFolderCard(
+                  return DeskFolderTile(
                     key: ValueKey(shown[i]),
                     name: shown[i],
                     path: '${path ?? ''}/${shown[i]}',
                     actions: folderActions,
-                    standing: false,
+                    height: tileHeight,
                   );
                 },
               ),

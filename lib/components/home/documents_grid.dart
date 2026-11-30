@@ -80,12 +80,15 @@ class DocumentGrid extends StatelessWidget {
     double width,
   ) {
     final wide = HomeChrome.isWide(context);
-    // phones: two covers a row, three from 480 dp, closer together
+    // phones: small 3, medium 2, large 1 a row (one more from 480 dp),
+    // closer together
     final phone = HomeChrome.isPhone(context);
     final gap = phone ? 12.0 : 18.0;
-    final minWidth = minCoverWidth(stows.homeCoverSize.value, wide: wide);
+    final size = stows.homeCoverSize.value;
+    final minWidth = minCoverWidth(size, wide: wide);
     final columns = phone
-        ? (MediaQuery.sizeOf(context).width >= 480 ? 3 : 2)
+        ? (MediaQuery.sizeOf(context).width >= 480 ? 1 : 0) +
+              switch (size) { 0 => 3, 2 => 1, _ => 2 }
         : ((width + gap) / (minWidth + gap)).floor().clamp(2, 10);
     final tileWidth = (width - gap * (columns - 1)) / columns;
     return (columns: columns, tileWidth: tileWidth, gap: gap);

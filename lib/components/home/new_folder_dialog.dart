@@ -112,7 +112,10 @@ class _NewFolderDialogState extends State<NewFolderDialog> {
               ),
               const SizedBox(height: 20),
               const BnFieldLabel('Color', bottom: 10),
-              Wrap(
+              // room for the picked colour's ring, not cut at the edge
+              Padding(
+                padding: const EdgeInsets.all(4),
+                child: Wrap(
                 spacing: 12,
                 runSpacing: 12,
                 children: [
@@ -140,6 +143,7 @@ class _NewFolderDialogState extends State<NewFolderDialog> {
                     ),
                   ),
                 ],
+              ),
               ),
               const SizedBox(height: 20),
               const BnFieldLabel('Icon', bottom: 10),
