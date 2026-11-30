@@ -586,13 +586,41 @@ class CanvasPainter extends CustomPainter {
             return;
           }
           if (image != null) {
-            if (layer.outsideHole case final outside?) {
-              canvas.save();
-              canvas.clipPath(outside, doAntiAlias: false);
-              drawImage(image);
-              canvas.restore();
+            void plain() {
+              if (layer.outsideHole case final outside?) {
+                canvas.save();
+                canvas.clipPath(outside, doAntiAlias: false);
+                drawImage(image);
+                canvas.restore();
+              } else {
+                drawImage(image);
+              }
+            }
+
+            // The eraser's holes not baked in yet: the image was drawn as
+            // it was, so ink erased since showed until the bake (seconds
+            // on a heavy page, all at once). Where the eraser went, the
+            // image is drawn in a layer the size of that with the new holes
+            // cleared out, as highlighters already were; nothing redrawn.
+            final holesArea = _newHolesArea(
+              layer.newHoles,
+            )?.intersect(Offset.zero & page.size);
+            if (holesArea == null || holesArea.isEmpty) {
+              plain();
             } else {
-              drawImage(image);
+              canvas.save();
+              canvas.clipRect(
+                holesArea,
+                clipOp: ui.ClipOp.difference,
+                doAntiAlias: false,
+              );
+              plain();
+              canvas.restore();
+              canvas.saveLayer(holesArea, Paint());
+              canvas.clipRect(holesArea, doAntiAlias: false);
+              plain();
+              _cutNewHoles(canvas, layer.newHoles);
+              canvas.restore();
             }
           }
           if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
@@ -1183,8 +1211,19 @@ class CanvasPainter extends CustomPainter {
       final kept = stroke.keptRegion(bounds);
       canvas.save();
       canvas.clipRect(there);
-      if (kept != null) canvas.clipPath(kept);
-      draw();
+      if (kept != null) {
+        canvas.clipPath(kept);
+        draw();
+      } else {
+        // the kept region couldn't be worked out: cleared in a layer, not
+        // drawn whole with no holes at all
+        canvas.saveLayer(there, Paint());
+        draw();
+        for (final (path, radius) in _holePaths(stroke, there)) {
+          canvas.drawPath(path, _clearHole(radius));
+        }
+        canvas.restore();
+      }
       canvas.restore();
       return;
     }
