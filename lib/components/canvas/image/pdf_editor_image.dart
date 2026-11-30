@@ -306,7 +306,9 @@ class PdfEditorImage extends EditorImage {
                         decoration: const BoxDecoration(),
                         pageSizeCallback: _renderSizeFor(context),
                       ),
-                      if (InkPixelScale.of(context) != null)
+                      // off: one render of the part on screen took up to
+                      // 0.6-1 s of GPU on the tablet, a freeze after zooming
+                      if (_sharpPatchOn && InkPixelScale.of(context) != null)
                         Positioned.fill(
                           child: _SharpPdfPatch(
                             page: document.pages[pdfPage],
@@ -408,8 +410,13 @@ class PdfEditorImage extends EditorImage {
 /// The part of a PDF page on screen, drawn sharp once zooming or scrolling
 /// stops, over the whole page, which is drawn no bigger than about one
 /// screen and is soft when zoomed in far. Only one screenful at a time.
+/// The sharp part on screen at high zoom ([_SharpPdfPatch]); off until it
+/// renders in small pieces.
+const _sharpPatchOn = false;
+
 class _SharpPdfPatch extends StatefulWidget {
   const _SharpPdfPatch({required this.page});
+
 
   final PdfPage page;
 

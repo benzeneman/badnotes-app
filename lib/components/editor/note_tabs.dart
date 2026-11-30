@@ -54,6 +54,9 @@ class NoteTabs {
   static final requested = ValueNotifier<String?>(null);
 
   static void open(String path) {
+    // a note with no path yet (a new one before its first save) is no tab:
+    // it showed as a blank tab with no name
+    if (path.isEmpty) return;
     if (!paths.value.contains(path)) paths.value = [...paths.value, path];
     active.value = path;
   }
