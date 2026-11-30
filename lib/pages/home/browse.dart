@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:badnotes/components/home/cloud_status.dart';
 import 'package:badnotes/components/home/desk.dart';
@@ -78,6 +79,10 @@ class _BrowsePageState extends State<BrowsePage> {
 
   final ValueNotifier<List<String>> selectedFiles = ValueNotifier([]);
 
+  /// When each folder (by name) and notebook (by path) here last changed,
+  /// for mixing them in one grid by time; read off the build.
+  var _times = <String, DateTime>{};
+
   var _filter = DeskFilter.all;
 
   /// Only notes with this tag (N6), or all.
@@ -150,8 +155,55 @@ class _BrowsePageState extends State<BrowsePage> {
       children = DirectoryChildren([], []);
     }
     _listedPath = path;
+    if (!stows.homeSeparateFolders.value && children != null) {
+      _times = await _readTimes(children!, path);
+    }
 
     if (mounted) setState(() {});
+  }
+
+  /// [_times] for [children] of [path]: a notebook's file time, a folder's
+  /// own time or its newest notebook's, whichever is later.
+  static Future<Map<String, DateTime>> _readTimes(
+    DirectoryChildren children,
+    String? path,
+  ) async {
+    final base = path ?? '';
+    Future<DateTime?> modified(FileSystemEntity entity) async {
+      // async on purpose: this runs after each listing, not to block it
+      // ignore: avoid_slow_async_io
+      final stat = await entity.stat();
+      return stat.type == FileSystemEntityType.notFound ? null : stat.modified;
+    }
+
+    Future<DateTime?> folderTime(String folder) async {
+      final own = await modified(Directory(FileManager.getFile(folder).path));
+      final inside = await FileManager.getChildrenOfDirectory(
+        folder,
+        sortMetric: .lastModifiedNewToOld,
+      );
+      final newest = inside?.files.where((f) => !isHiddenName(f)).firstOrNull;
+      final note = newest == null
+          ? null
+          : await modified(
+              FileManager.getFile('$folder/$newest${Editor.extension}'),
+            );
+      if (own == null || note == null) return own ?? note;
+      return note.isAfter(own) ? note : own;
+    }
+
+    final times = <String, DateTime>{};
+    await Future.wait([
+      for (final file in children.files)
+        modified(FileManager.getFile('$base/$file${Editor.extension}')).then(
+          (t) => t == null ? null : times['$base/$file'] = t,
+        ),
+      for (final folder in children.directories)
+        folderTime('$base/$folder').then(
+          (t) => t == null ? null : times[folder] = t,
+        ),
+    ]);
+    return times;
   }
 
   void onDirectoryTap(String folder) {
@@ -274,6 +326,8 @@ class _BrowsePageState extends State<BrowsePage> {
     // a deleted or renamed tag shows everything again
     final tag = tags.colors.containsKey(_tag) ? _tag : null;
     useOnListenableChange(stows.browseSortMetric, findChildrenOfPath);
+    // mixed by time needs the times
+    useOnListenableChange(stows.homeSeparateFolders, findChildrenOfPath);
     useListenable(NoteLocks.changes);
     // Entering or leaving a folder fades the new content in. Slivers can't
     // go in an AnimatedSwitcher, so they fade together on one controller.
@@ -470,17 +524,6 @@ class _BrowsePageState extends State<BrowsePage> {
       ),
       ),
     );
-  }
-
-  /// [folders] in the notebooks' order, when they share their grid.
-  List<String> _foldersBySort(List<String> folders) {
-    final sort = stows.browseSortMetric.value;
-    // listed by name already, either way round
-    if (sort == .nameAToZ || sort == .nameZToA) return folders;
-    DateTime at(String f) =>
-        FolderInfos.of('${path ?? ''}/$f').value?.modified ?? DateTime(0);
-    final sorted = [...folders]..sort((a, b) => at(b).compareTo(at(a)));
-    return sort == .lastModifiedNewToOld ? sorted : sorted.reversed.toList();
   }
 
   List<String> _sortedFolders(List<String> folders) {
@@ -714,7 +757,7 @@ class _BrowsePageState extends State<BrowsePage> {
           margin,
           right,
           menu,
-          folders: together ? _foldersBySort(folders) : null,
+          folders: together ? folders : null,
         ),
       if (showNotebooks && pdfs.isNotEmpty)
         SliverPadding(
@@ -777,6 +820,9 @@ class _BrowsePageState extends State<BrowsePage> {
     double right,
   ) {
     final onDesk = isAtRoot && !_allFolders && _filter != .folders;
+    if (onDesk && HomeChrome.isPhone(context)) {
+      return _folderRow(context, folders, margin);
+    }
     return SliverPadding(
       padding: EdgeInsets.fromLTRB(margin, 0, right, 28),
       sliver: SliverLayoutBuilder(
@@ -830,6 +876,56 @@ class _BrowsePageState extends State<BrowsePage> {
     );
   }
 
+  /// The desk's folders on a phone: one row that scrolls sideways, edge to
+  /// edge, with "New folder" at its end. A grid there showed one folder.
+  Widget _folderRow(BuildContext context, List<String> folders, double margin) {
+    final withNew = _filter != .favorites;
+    return SliverPadding(
+      padding: const EdgeInsets.only(bottom: 28),
+      sliver: SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: EdgeInsets.symmetric(horizontal: margin),
+              child: BnSectionHeader(
+                title: 'Folders',
+                action: folders.isNotEmpty ? 'See all' : null,
+                onAction: () => setState(() => _allFolders = true),
+              ),
+            ),
+            SizedBox(
+              height: 104,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                padding: EdgeInsets.symmetric(horizontal: margin),
+                itemCount: folders.length + (withNew ? 1 : 0),
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                // two and a bit show at 360 dp, so the row reads as one
+                // that scrolls
+                itemBuilder: (context, i) => SizedBox(
+                  width: 148,
+                  child: i == folders.length
+                      ? BnNewFolderTile(
+                          label: t.home.newFolder.newFolder,
+                          onTap: () =>
+                              HomeChrome.newMenu.value.newFolder(context),
+                        )
+                      : DeskFolderTile(
+                          key: ValueKey(folders[i]),
+                          name: folders[i],
+                          path: '${path ?? ''}/${folders[i]}',
+                          actions: folderActions,
+                        ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _notebooksSection(
     BuildContext context,
     List<String> files,
@@ -879,15 +975,26 @@ class _BrowsePageState extends State<BrowsePage> {
             files: files,
             selectedFiles: selectedFiles,
             onNew: isAtRoot ? null : () => menu.newNotebook(context),
-            folders: [
-              for (final folder in folders ?? const <String>[])
-                DeskFolderCard(
-                  key: ValueKey('folder $folder'),
-                  name: folder,
-                  path: '${path ?? ''}/$folder',
-                  actions: folderActions,
-                ),
-            ],
+            // one list, not folders first: by name or time across both
+            mixed: folders == null
+                ? null
+                : [
+                    for (final e in mixedOrder([
+                      for (final f in folders)
+                        (name: f, isFolder: true, time: _times[f]),
+                      for (final f in files)
+                        (name: p.basename(f), isFolder: false, time: _times[f]),
+                    ], sort))
+                      if (e.isFolder)
+                        DeskFolderCard(
+                          key: ValueKey('folder ${e.name}'),
+                          name: e.name,
+                          path: '${path ?? ''}/${e.name}',
+                          actions: folderActions,
+                        )
+                      else
+                        '${path ?? ''}/${e.name}',
+                  ],
           ),
           // a filter that leaves nothing would show a bare header
           if (files.isEmpty &&
