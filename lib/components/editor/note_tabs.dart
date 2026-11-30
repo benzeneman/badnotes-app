@@ -96,7 +96,10 @@ class _TabbedEditorState extends State<TabbedEditor> {
   }
 
   void _onOpened() {
-    if (Editor.opened.value == _path) _dropOld();
+    if (Editor.opened.value != _path || _old == null) return;
+    // a beat more: the opened note settles its view (zoom, page) first
+    _oldTimer?.cancel();
+    _oldTimer = Timer(const Duration(milliseconds: 250), _dropOld);
   }
 
   var _paneKey = GlobalKey<EditorState>();
@@ -166,13 +169,22 @@ class _TabbedEditorState extends State<TabbedEditor> {
         main: Stack(
           fit: StackFit.expand,
           children: [
-            Editor(key: ValueKey(_switches), path: _path, pdfPath: _pdfPath),
+            // keyed here, the Stack's own children: keyed one level down
+            // (inside IgnorePointer) the old note was made afresh, blank
+            // the same widgets around each note before and after: a change
+            // there would make the old note afresh too
+            KeyedSubtree(
+              key: ValueKey(_switches),
+              child: IgnorePointer(
+                ignoring: false,
+                child: Editor(path: _path, pdfPath: _pdfPath),
+              ),
+            ),
             if (_old case final old?)
-              IgnorePointer(
-                child: Editor(
-                  key: ValueKey(old.key),
-                  path: old.path,
-                  pdfPath: old.pdfPath,
+              KeyedSubtree(
+                key: ValueKey(old.key),
+                child: IgnorePointer(
+                  child: Editor(path: old.path, pdfPath: old.pdfPath),
                 ),
               ),
           ],
