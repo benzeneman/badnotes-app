@@ -61,37 +61,39 @@ class _CoveredSnapshotState extends State<CoveredSnapshot> {
     _update();
   }
 
+  /// The route this sits in: a route pushed over it (a dialog, a popover)
+  /// moves its secondary animation. Followed directly: the route's
+  /// "is current" didn't reach this for dialogs, so the home was drawn
+  /// live under every one of them.
+  Animation<double>? _cover;
+
+  void _follow() {
+    final cover = ModalRoute.of(context)?.secondaryAnimation;
+    if (cover == _cover) return;
+    _cover?.removeStatusListener(_onCover);
+    _cover = cover?..addStatusListener(_onCover);
+  }
+
+  void _onCover(AnimationStatus _) {
+    if (mounted) _update();
+  }
+
   void _update() {
-    _still = _live == null && !(ModalRoute.isCurrentOf(context) ?? true);
+    _follow();
+    final cover = _cover;
+    // covered from the moment something starts over it until that has
+    // fully gone again: still through the closing animation as well
+    final covered = cover == null
+        ? !(ModalRoute.isCurrentOf(context) ?? true)
+        : cover.status != AnimationStatus.dismissed;
+    _still = _live == null && covered;
     if (LagRecorder.enabled) {
       LagRecorder.note('covered snapshot', {
         'still': _still,
-        'picture': _controller.allowSnapshotting,
-        'cover': '${ModalRoute.of(context)?.secondaryAnimation?.status}',
+        'cover': '${cover?.status}',
       });
     }
     if (!_still) {
-      // the route over it closing: still until it has gone, or the whole
-      // screen is drawn live under its closing animation (open was smooth,
-      // closing stuttered)
-      final cover = ModalRoute.of(context)?.secondaryAnimation;
-      if (_live == null &&
-          _controller.allowSnapshotting &&
-          cover != null &&
-          cover.status == AnimationStatus.reverse) {
-        void done(AnimationStatus status) {
-          if (status != AnimationStatus.dismissed &&
-              status != AnimationStatus.forward) {
-            return;
-          }
-          cover.removeStatusListener(done);
-          if (mounted && !_still) _controller.allowSnapshotting = false;
-        }
-
-        LagRecorder.doing('popover close', lasts: const Duration(milliseconds: 500));
-        cover.addStatusListener(done);
-        return;
-      }
       _controller.allowSnapshotting = false;
       return;
     }
@@ -104,6 +106,7 @@ class _CoveredSnapshotState extends State<CoveredSnapshot> {
 
   @override
   void dispose() {
+    _cover?.removeStatusListener(_onCover);
     _live?.cancel();
     widget.refresh?.removeListener(_controller.clear);
     _controller.dispose();

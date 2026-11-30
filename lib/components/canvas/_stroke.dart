@@ -175,6 +175,13 @@ class Stroke {
     _version++;
   }
 
+  /// A hole's outline around a circle of radius 1.
+  /// Just outside it, so the polygon's edges cover the whole circle.
+  static final _unitCircle = [
+    for (int i = 0; i < 16; i++)
+      Offset(cos(i * pi / 8), sin(i * pi / 8)) / cos(pi / 16),
+  ];
+
   Path? _kept;
   Rect? _keptArea;
   var _keptHoles = 0;
@@ -199,10 +206,16 @@ class Stroke {
     if (_keptHoles < _holes.length) {
       final from = _keptHoles;
       final combined = LagRecorder.span('kept region around holes', () {
+        // each hole as a 16-sided polygon, not an oval: cutting hundreds
+        // of curved holes out at once (a note opened) took ~1 s; straight
+        // edges are many times quicker, and at a hole's size look round
         final cut = Path();
         for (int i = from; i < _holes.length; i++) {
           final h = _holes[i];
-          cut.addOval(Rect.fromCircle(center: h.center, radius: h.radius));
+          cut.addPolygon([
+            for (final u in _unitCircle)
+              Offset(h.center.dx + u.dx * h.radius, h.center.dy + u.dy * h.radius),
+          ], true);
         }
         try {
           return Path.combine(PathOperation.difference, _kept!, cut);
