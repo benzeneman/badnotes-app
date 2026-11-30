@@ -133,6 +133,7 @@ class DeskFolderCard extends HookWidget {
                         child: FolderGlyph(
                           color: style.shades,
                           width: box.maxWidth,
+                          icon: style.icon,
                         ),
                       ),
                       Positioned(
@@ -172,10 +173,18 @@ class DeskFolderCard extends HookWidget {
 
 /// A small folder drawn in [color]'s two tones, e.g. beside a folder's title.
 class FolderGlyph extends StatelessWidget {
-  const new({super.key, this.color = BnFolderColor.lavender, this.width = 52});
+  const new({
+    super.key,
+    this.color = BnFolderColor.lavender,
+    this.width = 52,
+    this.icon,
+  });
 
   final BnFolderShades color;
   final double width;
+
+  /// Drawn on the folder's front, in its ink.
+  final BnFolderIcon? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -215,6 +224,16 @@ class FolderGlyph extends StatelessWidget {
                 color: color.front,
                 borderRadius: BorderRadius.circular(w * 0.12),
               ),
+              child: icon == null
+                  ? null
+                  : Center(
+                      child: BnPathIcon(
+                        icon!.path,
+                        size: h * 0.3,
+                        color: color.ink,
+                        strokeWidth: 2,
+                      ),
+                    ),
             ),
           ),
         ],
