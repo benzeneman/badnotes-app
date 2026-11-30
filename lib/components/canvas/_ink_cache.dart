@@ -812,6 +812,13 @@ class _Tiles {
         ? 1
         : _atOnce;
     for (final tile in wanted) {
+      // With the eraser down, no tile not made yet: right after a zoom,
+      // while the ink was still blurred, each new tile of a busy page (30 to
+      // 125 ms of GPU) was made one a frame and the eraser stuttered until
+      // they were all there. The coarser tile or page image shows meanwhile;
+      // they're made once it lifts ([erasing] repaints). Tiles only erased
+      // are still made again.
+      if (InkCache.erasing.value && tile.image == null) continue;
       if (_making >= atOnce) {
         // the GPU is busy with others' tiles: woken when one is done
         if (atOnce > 0) _waiting.add(this);
