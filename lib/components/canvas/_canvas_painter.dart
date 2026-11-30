@@ -2124,13 +2124,28 @@ class _HolePaths {
         (h.center.dy / _cell).floor(),
       );
       final (path, rect) = _byCell[key] ?? (Path(), r);
-      _byCell[key] = (path, rect.expandToInclude(r));
       final joins =
           last != null &&
-          key == lastKey &&
+          last.radius == h.radius &&
           (h.center - last.center).distance <= h.radius * 1.5;
-      if (joins) {
+      _byCell[key] = (
+        path,
+        joins
+            ? rect
+                  .expandToInclude(r)
+                  .expandToInclude(
+                    Rect.fromCircle(center: last.center, radius: h.radius + 2),
+                  )
+            : rect.expandToInclude(r),
+      );
+      if (joins && key == lastKey) {
         path.lineTo(h.center.dx, h.center.dy);
+      } else if (joins) {
+        // into another square: the line from the last hole starts again
+        // here, so the eraser's way stays one smooth line across squares
+        path
+          ..moveTo(last.center.dx, last.center.dy)
+          ..lineTo(h.center.dx, h.center.dy);
       } else {
         // a hole on its own: a dot, from a line too short to see
         path
