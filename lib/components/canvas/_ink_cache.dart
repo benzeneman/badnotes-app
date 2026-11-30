@@ -1394,18 +1394,28 @@ class _InkImage {
     final grown = _grown, cutHoles = _holesCut;
     if (grown.isNotEmpty && cutHoles != null) {
       final generation = _generation;
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawImage(old, Offset.zero, Paint());
-      canvas.scale(key.$2);
-      cutHoles(canvas, grown);
-      final picture = recorder.endRecording();
+      Rect? area;
+      for (final (stroke, from) in grown) {
+        final holes = stroke.holes;
+        // from the hole before: the new ones' line starts there
+        for (int i = math.max(0, from - 1); i < holes.length; i++) {
+          final hole = Rect.fromCircle(
+            center: holes[i].center,
+            radius: holes[i].radius + 2,
+          );
+          area = area == null ? hole : area.expandToInclude(hole);
+        }
+      }
       final versions = [for (final stroke in strokes) stroke.version];
       final looks = _looksOf(strokes);
-      LagRecorder.addSpan('holes into the image (background)', 0);
       _baking = true;
-      picture
-          .toImage(old.width, old.height)
+      _bakeArea(
+            old,
+            key.$2,
+            area ?? Rect.zero,
+            (canvas) => cutHoles(canvas, grown),
+            'holes into the image (background)',
+          )
           .then((image) {
             if (generation != _generation || !identical(old, _image)) {
               image.dispose();
@@ -1426,10 +1436,7 @@ class _InkImage {
               stack,
             );
           })
-          .whenComplete(() {
-            _baking = false;
-            picture.dispose();
-          });
+          .whenComplete(() => _baking = false);
       return;
     }
     final dirty = _dirty;
@@ -1446,34 +1453,33 @@ class _InkImage {
     final versions = [for (final stroke in strokes) stroke.version];
     final looks = _looksOf(strokes);
     final generation = _generation;
-    final ui.Picture picture;
+    final Rect area;
+    final void Function(Canvas canvas) paint;
     if (dirty.isEmpty) {
-      picture = _record(key, old, added, draw);
+      area = added
+          .map(_area)
+          .reduce((a, b) => a.expandToInclude(b));
+      paint = (canvas) => draw(canvas, added);
     } else {
-      final scale = key.$2;
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawImage(old, Offset.zero, Paint());
-      canvas.scale(scale);
       final cellsPath = _cellsPath(dirty);
-      canvas.clipPath(cellsPath, doAntiAlias: false);
-      canvas.drawColor(const Color(0x00000000), BlendMode.clear);
-      // only the pieces of big strokes where the changes are
-      InkCache.drawingArea = cellsPath.getBounds();
-      try {
-        draw(canvas, [
-          for (final stroke in strokes)
-            if (_touches(_area(stroke), dirty)) stroke,
-        ]);
-      } finally {
-        InkCache.drawingArea = null;
-      }
-      picture = recorder.endRecording();
+      area = cellsPath.getBounds();
+      paint = (canvas) {
+        canvas.clipPath(cellsPath, doAntiAlias: false);
+        canvas.drawColor(const Color(0x00000000), BlendMode.clear);
+        // only the pieces of big strokes where the changes are
+        InkCache.drawingArea = area;
+        try {
+          draw(canvas, [
+            for (final stroke in strokes)
+              if (_touches(_area(stroke), dirty)) stroke,
+          ]);
+        } finally {
+          InkCache.drawingArea = null;
+        }
+      };
     }
-    LagRecorder.addSpan('changes into the image (background)', 0);
     _baking = true;
-    picture
-        .toImage(old.width, old.height)
+    _bakeArea(old, key.$2, area, paint, 'changes into the image (background)')
         .then((image) {
           if (generation != _generation || !identical(old, _image)) {
             image.dispose();
@@ -1494,10 +1500,76 @@ class _InkImage {
         .catchError((Object e, StackTrace stack) {
           InkCache.log.warning('Baking ink in the background failed', e, stack);
         })
-        .whenComplete(() {
-          _baking = false;
-          picture.dispose();
-        });
+        .whenComplete(() => _baking = false);
+  }
+
+  /// [old] with [paint] done over it, in [area] (of the page) only.
+  ///
+  /// The drawing goes into a small image of just [area] first, then that is
+  /// laid over a copy of [old]: drawn straight into a page-sized image, the
+  /// whole page's worth of (multisampled) pixels was worked on every bake,
+  /// ~90 ms apart while erasing, and frames waited on it: raster p95
+  /// 30-95 ms on a heavy page. Pixels line up with the whole-page drawing
+  /// (moved by whole pixels only), so there are no seams.
+  static Future<ui.Image> _bakeArea(
+    ui.Image old,
+    double scale,
+    Rect area,
+    void Function(Canvas canvas) paint,
+    String name,
+  ) async {
+    final left = (area.left * scale).floor().clamp(0, old.width);
+    final top = (area.top * scale).floor().clamp(0, old.height);
+    final right = (area.right * scale).ceil().clamp(left, old.width);
+    final bottom = (area.bottom * scale).ceil().clamp(top, old.height);
+    final width = right - left, height = bottom - top;
+    final src = Rect.fromLTWH(
+      left.toDouble(),
+      top.toDouble(),
+      width.toDouble(),
+      height.toDouble(),
+    );
+
+    // [paint] runs here, before any await: it may lean on what's set now
+    final ui.Picture patchPicture;
+    {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawImageRect(
+        old,
+        src,
+        Offset.zero & src.size,
+        Paint()..blendMode = BlendMode.src,
+      );
+      canvas.translate(-src.left, -src.top);
+      canvas.scale(scale);
+      paint(canvas);
+      patchPicture = recorder.endRecording();
+    }
+    if (width == 0 || height == 0) {
+      patchPicture.dispose();
+      return old.clone();
+    }
+
+    final stopwatch = Stopwatch()..start();
+    final ui.Image patch;
+    try {
+      patch = await patchPicture.toImage(width, height);
+    } finally {
+      patchPicture.dispose();
+    }
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder)
+      ..drawImage(old, Offset.zero, Paint())
+      ..drawImage(patch, src.topLeft, Paint()..blendMode = BlendMode.src);
+    final picture = recorder.endRecording();
+    try {
+      return await picture.toImage(old.width, old.height);
+    } finally {
+      picture.dispose();
+      patch.dispose();
+      LagRecorder.addSpan(name, stopwatch.elapsedMicroseconds);
+    }
   }
 
   /// Whether [strokes] starts with the strokes on the image, all unchanged.

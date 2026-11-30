@@ -125,7 +125,13 @@ class _TabbedEditorState extends State<TabbedEditor> {
       );
     }
     setState(() {
-      _old = (key: _switches, path: _path, pdfPath: _pdfPath);
+      // only a note with a path is kept up: an Editor with no path makes
+      // a NEW note, so a tab first opened as a new note (path null here)
+      // would have been made again, an extra 'Untitled' in the tabs
+      final shown = NoteTabs.active.value ?? _path;
+      _old = shown == null || shown == path
+          ? null
+          : (key: _switches, path: shown, pdfPath: null);
       _path = path;
       _pdfPath = null;
       _switches++;
