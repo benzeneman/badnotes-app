@@ -94,6 +94,27 @@ class Stroke {
     _version++;
   }
 
+  /// Keeps only the holes that touch this stroke's line.
+  ///
+  /// The eraser cuts a stroke into pieces and each piece was handed every
+  /// hole of the whole stroke: a full-page scribble erased over became
+  /// ~460 pieces each carrying all its holes, so saving, opening (1.5-4 s),
+  /// drawing and erasing all grew with pieces x holes. A piece needs only
+  /// the holes over it.
+  void trimHolesToLine() {
+    if (_holes.isEmpty || points.isEmpty) return;
+    final area = bounds.inflate(options.size / 2 + 1);
+    bool touches(({Offset center, double radius}) h) {
+      final c = h.center;
+      final dx = c.dx - c.dx.clamp(area.left, area.right);
+      final dy = c.dy - c.dy.clamp(area.top, area.bottom);
+      return dx * dx + dy * dy <= h.radius * h.radius;
+    }
+
+    if (_holes.every(touches)) return;
+    holes = [for (final h in _holes) if (touches(h)) h];
+  }
+
   /// Ends cut square instead of round: the pieces a highlighter is left in
   /// when the standard eraser cuts through it. Round ends stuck out past the
   /// cut, and where rows of a fill overlapped there they showed as darker
@@ -3228,7 +3249,8 @@ class Stroke {
             ..flatEnds = flatEnds
             ..drawOrder = drawOrder
             .._lineage = _lineage
-            ..points.addAll([for (final e in entries) e.point]);
+            ..points.addAll([for (final e in entries) e.point])
+            ..trimHolesToLine();
       // drawn as this stroke's line there, as a live piece is
       piece._openStart = opensStart;
       piece._openEnd = opensEnd;
@@ -3322,7 +3344,8 @@ class Stroke {
           ..flatEnds = flatEnds
           ..drawOrder = drawOrder
           .._lineage = _lineage
-          ..points.addAll(piece),
+          ..points.addAll(piece)
+          ..trimHolesToLine(),
     ];
   }
 

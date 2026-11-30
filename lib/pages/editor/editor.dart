@@ -9141,7 +9141,16 @@ class EditorState extends State<Editor> {
     if (!identical(coreInfo, EditorCoreInfo.placeholder)) {
       Editor.openNotes.remove(path);
     }
-    final closing = _cleanUpAsync();
+    final cleanUp = _cleanUpAsync();
+    // a reopen waits for the save only, not the thumbnail drawn after it
+    // (900 ms and a quiet moment later): that held a reopen up to 2 s
+    final closing = _lastSaveDone.future.timeout(
+      const Duration(seconds: 10),
+      onTimeout: () {},
+    );
+    unawaited(cleanUp.whenComplete(() {
+      if (!_lastSaveDone.isCompleted) _lastSaveDone.complete();
+    }));
     if (path.isNotEmpty) {
       Editor.closing[path] = closing;
       closing.whenComplete(() {
@@ -9189,6 +9198,9 @@ class EditorState extends State<Editor> {
 
   /// What's left to do once the editor has gone: a rename still waiting
   /// is done now, then the last save, then the thumbnail.
+  /// Done once the last save on leaving is written.
+  final _lastSaveDone = Completer<void>();
+
   Future<void> _cleanUpAsync() async {
     // left while a text box was being typed again: it stays as it was
     if (_textBox case (:final pageIndex, :final image?, at: _, note: _)) {
@@ -9205,6 +9217,7 @@ class EditorState extends State<Editor> {
       }
       LagRecorder.step('leave: last save');
       await saveToFile(thumbnail: false);
+      if (!_lastSaveDone.isCompleted) _lastSaveDone.complete();
       LagRecorder.step('leave: saved');
       _announceQuietWrites();
       // autosaves leave the thumbnail for now (a test's editor is gone
