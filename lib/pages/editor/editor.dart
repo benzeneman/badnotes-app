@@ -8684,11 +8684,41 @@ class EditorState extends State<Editor> {
   /// The page in the middle of the screen.
   int get currentPageIndex {
     if (!mounted) return _lastCurrentPageIndex;
+    final width = _canvasWidth;
+    if (!_isBoard && CanvasGestureDetector.spread(width)) {
+      return _lastCurrentPageIndex = _spreadPageInView(width);
+    }
     return _lastCurrentPageIndex = getPageIndexFromScrollPosition(
       scrollY: -scrollY,
-      screenWidth: _canvasWidth,
+      screenWidth: width,
       pages: coreInfo.pages,
     );
+  }
+
+  /// Two pages to a row: which of the row in view is "this page" (its
+  /// number in the header, what a bookmark marks). The one last written or
+  /// tapped on, if it's in this row; otherwise the one in the middle of the
+  /// view, left or right.
+  int _spreadPageInView(double width) {
+    final pages = coreInfo.pages;
+    if (pages.isEmpty) return 0;
+    final row = CanvasGestureDetector.getPageIndex(
+      scrollY: -scrollY,
+      pages: pages,
+      screenWidth: width,
+    );
+    final left = row - row % 2;
+    final right = left + 1 < pages.length ? left + 1 : left;
+    if (dragPageIndex case final touched? when touched == left || touched == right) {
+      return touched;
+    }
+    final view = _transformationController.value;
+    final zoom = view.approxScale;
+    final box = _canvasGestureDetectorKey.currentState?.containerBounds;
+    final viewWidth = box != null && box.hasBoundedWidth ? box.maxWidth : width;
+    final middleX = (viewWidth / 2 - view.getTranslation().x) / zoom;
+    final cell = CanvasGestureDetector.spreadCell(width);
+    return middleX > cell + Editor.gapBetweenPages / 2 ? right : left;
   }
 
   /// The page that [scrollY] (a distance from the top of the first page)
