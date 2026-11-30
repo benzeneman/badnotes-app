@@ -93,29 +93,20 @@ Color _at((Uint8List, int) pixels, Offset at) {
   return Color.fromARGB(bytes[i + 3], bytes[i], bytes[i + 1], bytes[i + 2]);
 }
 
-/// Pen [n] (1 to 3) where it crosses highlighter [m]: blue if the pen is on
-/// top, tinted if the highlighter is.
+/// Each pen line where it crosses each highlighter: blue, as pens always go
+/// over highlighters, even ones drawn after them.
 void _expectOrder((Uint8List, int) pixels, String how) {
   const pens = [200.0, 350.0, 500.0];
   const highlighters = [150.0, 300.0, 450.0];
   for (int pen = 0; pen < 3; pen++) {
     for (int hl = 0; hl < 3; hl++) {
       final c = _at(pixels, Offset(highlighters[hl], pens[pen]));
-      final penOnTop = pen > hl; // drawn after that highlighter
       final blue = (c.b * 255).round(), red = (c.r * 255).round();
-      if (penOnTop) {
-        expect(
-          blue > 200 && red < 90,
-          isTrue,
-          reason: '$how: pen ${pen + 1} over highlighter ${hl + 1}, got $c',
-        );
-      } else {
-        expect(
-          blue < 180 || red > 120,
-          isTrue,
-          reason: '$how: highlighter ${hl + 1} over pen ${pen + 1}, got $c',
-        );
-      }
+      expect(
+        blue > 200 && red < 90,
+        isTrue,
+        reason: '$how: pen ${pen + 1} over highlighter ${hl + 1}, got $c',
+      );
     }
   }
 }
@@ -128,13 +119,13 @@ EditorPage _pageOf(List<Stroke> strokes) {
 }
 
 void main() {
-  test('pen and highlighter taking turns make a layer each', () {
+  test('pen and highlighter taking turns: pens all over the highlighters', () {
     final s = _staircase();
-    final bands = CanvasPainter.inkBands(s, _page);
-    expect(bands.length, 6);
-    for (int i = 0; i < 6; i++) {
-      expect(bands[i], [s[i]], reason: 'layer $i');
-    }
+    expect(CanvasPainter.inkBands(s, _page), [
+      [],
+      [s[1], s[3], s[5]],
+      [s[0], s[2], s[4]],
+    ]);
   });
 
   test('shape, highlighter, shape, highlighter: each over the one before', () {
@@ -157,8 +148,9 @@ void main() {
     final a = _line(.highlighter, _yellow, const Offset(90, 100), const Offset(310, 100));
     final b = _line(.highlighter, _green, const Offset(90, 110), const Offset(310, 110));
     expect(CanvasPainter.inkBands([pen, a, b], _page), [
-      [pen],
+      [],
       [a, b],
+      [pen],
     ]);
   });
 
@@ -169,7 +161,8 @@ void main() {
         _line(.highlighter, _yellow, Offset(40, 60.0 + i * 120), Offset(310, 60.0 + i * 120)),
       ],
     ];
-    expect(CanvasPainter.inkBands(strokes, _page).length, 2);
+    // highlighters in one layer, the pens over them in the next
+    expect(CanvasPainter.inkBands(strokes, _page).length, 3);
   });
 
   test('on a whiteboard-sized page the layers come out the same, quickly', () {
@@ -204,8 +197,8 @@ void main() {
     expect(watch.elapsedMilliseconds / runs, lessThan(20));
   });
 
-  testWidgets('drawn: each pen line over the highlighters before it and '
-      'under the ones after, with and without the image cache', (tester) async {
+  testWidgets('drawn: each pen line over every highlighter, '
+      'with and without the image cache', (tester) async {
     await tester.runAsync(() async {
       final page = _pageOf(_staircase());
       _expectOrder(await _pixels(page, null), 'drawn directly');

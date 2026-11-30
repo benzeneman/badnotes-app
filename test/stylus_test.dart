@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:badnotes/data/file_manager/file_manager.dart';
 import 'package:badnotes/data/flavor_config.dart';
 import 'package:badnotes/data/prefs.dart';
+import 'package:badnotes/data/tools/eraser.dart';
 import 'package:badnotes/pages/editor/editor.dart';
 
 import 'utils/test_mock_channel_handlers.dart';
@@ -15,6 +16,8 @@ void main() {
         '$tmpDir/stylus_test/'
         '${FileManager.appRootDirectoryPrefix}';
     stows.editorFingerDrawing.value = false;
+    // the precise eraser (the default) leaves the stroke, with holes
+    Eraser.type = EraserType.stroke;
 
     // If you quickly draw, sometimes there's no hover event before the pointer down event
     for (final withHover in [true, false]) {

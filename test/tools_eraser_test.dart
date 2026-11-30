@@ -31,7 +31,7 @@ void main() {
     expect(Eraser().onDragEnd(), isNull); // new eraser, nothing recorded
   });
 
-  test('precise eraser rubs a hole through a stroke, split on load', () {
+  test('precise eraser rubs a hole through a stroke, kept on load', () {
     Eraser.type = EraserType.precision;
     final eraser = Eraser();
     final line = _line(const Offset(0, 50), const Offset(400, 50));
@@ -43,8 +43,8 @@ void main() {
     expect(strokes.single.holes, isNotEmpty);
     final change = eraser.onDragEnd();
     expect(change, isA<HistoricReplace>());
-    // the hole becomes a cut when the note is loaded again
-    expect(strokes.single.withoutWideHoles(), hasLength(2));
+    // kept as a hole when the note is loaded again (cut only past 2000)
+    expect(strokes.single.withoutWideHoles(), [strokes.single]);
   });
 
   group('Highlighter', () {
@@ -110,7 +110,7 @@ void main() {
       expect(identical(stroke.copy().keptRegion(area), kept), isTrue);
     });
 
-    test('old holes across a pen stroke become cuts when loaded', () {
+    test('old holes across a pen stroke stay holes when loaded', () {
       final stroke = Stroke(
         color: Colors.black,
         pressureEnabled: false,
@@ -126,14 +126,10 @@ void main() {
         // and a small precision hole elsewhere
         (center: const Offset(20, 10), radius: 3.0),
       ];
+      // kept as holes, drawn clipped; cut into pieces only past 2000
       final pieces = stroke.withoutWideHoles();
-      expect(pieces.length, greaterThan(1));
-      for (final piece in pieces) {
-        expect(piece.holes, hasLength(1)); // only the small one is left
-        for (final p in piece.centerPoints) {
-          expect((p.dx - 100).abs(), greaterThan(12));
-        }
-      }
+      expect(pieces, [stroke]);
+      expect(pieces.single.holes, hasLength(29));
     });
 
     test('a stroke without wide holes stays as it is', () {
