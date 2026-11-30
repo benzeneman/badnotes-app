@@ -291,20 +291,51 @@ class PdfEditorImage extends EditorImage {
       valueListenable: _pdfDocument,
       builder: (context, document, _) => document == null
           ? SizedBox.fromSize(size: srcRect.size)
-          : InvertWidget(
-              invert: invert || darkMode,
-              child: PdfPageView(
-                document: document,
-                pageNumber: pdfPage + 1, // pdfrx counts pages from 1
-                decoration: const BoxDecoration(),
-                pageSizeCallback: _renderSizeFor(context),
+          : RepaintBoundary(
+              // its own layer: a sharper render doesn't repaint the ink
+              child: InvertWidget(
+                invert: invert || darkMode,
+                child: ListenableBuilder(
+                  // rebuilt as a gesture settles, to render at the new zoom
+                  listenable: _gesture,
+                  builder: (context, _) => Stack(
+                    children: [
+                      PdfPageView(
+                        document: document,
+                        pageNumber: pdfPage + 1, // pdfrx counts pages from 1
+                        decoration: const BoxDecoration(),
+                        pageSizeCallback: _renderSizeFor(context),
+                      ),
+                      if (InkPixelScale.of(context) != null)
+                        Positioned.fill(
+                          child: _SharpPdfPatch(
+                            page: document.pages[pdfPage],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             ),
     );
   }
 
-  /// Biggest page drawn, in pixels, as with [InkCache.maxPixels].
-  static const _maxRenderPixels = 6000000;
+  /// Biggest page drawn, in pixels, about one screen: zoomed in further,
+  /// [_SharpPdfPatch] draws just the part on screen. Was 6M, and each zoom
+  /// step drew a new one mid-pinch, which made memory climb.
+  static const _maxRenderPixels = 4200000;
+
+  static final _gesture = Listenable.merge([
+    InkCache.moving,
+    InkCache.pinchZoom,
+  ]);
+  static bool get _gestureOn =>
+      InkCache.moving.value || InkCache.pinchZoom.value;
+
+  /// The size the page was last drawn at: kept while zooming or scrolling,
+  /// so the drawn page is stretched instead of drawn again on every zoom
+  /// step (a big texture upload each time, the zoom's lag spikes).
+  Size? _renderSize;
 
   /// How big to draw the pdf page, in pixels: as big as it shows on screen,
   /// not as big as its full size on the page. Each page used to be drawn at up
@@ -318,6 +349,7 @@ class PdfEditorImage extends EditorImage {
     final scale = InkCache.renderScale(pixelScale);
     final devicePixelRatio = MediaQuery.devicePixelRatioOf(context);
     return (biggestSize, page, rotationOverride) {
+      if (_gestureOn && _renderSize != null) return _renderSize!;
       final swapWH =
           ((rotationOverride ?? page.rotation).index - page.rotation.index) &
               1 ==
@@ -331,7 +363,7 @@ class PdfEditorImage extends EditorImage {
           devicePixelRatio;
       fit = min(fit, 300 / 72);
       fit = min(fit, sqrt(_maxRenderPixels / (w * h)));
-      return Size(w * fit, h * fit);
+      return _renderSize = Size(w * fit, h * fit);
     };
   }
 
@@ -370,5 +402,129 @@ class PdfEditorImage extends EditorImage {
     _pdfDocument.dispose();
     pdfBytes = null;
     super.dispose();
+  }
+}
+
+/// The part of a PDF page on screen, drawn sharp once zooming or scrolling
+/// stops, over the whole page, which is drawn no bigger than about one
+/// screen and is soft when zoomed in far. Only one screenful at a time.
+class _SharpPdfPatch extends StatefulWidget {
+  const _SharpPdfPatch({required this.page});
+
+  final PdfPage page;
+
+  @override
+  State<_SharpPdfPatch> createState() => _SharpPdfPatchState();
+}
+
+class _SharpPdfPatchState extends State<_SharpPdfPatch> {
+  ui.Image? _image;
+
+  /// Where [_image] goes, in this widget's own coordinates.
+  Rect? _rect;
+  PdfPageRenderCancellationToken? _cancel;
+  int _asked = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    PdfEditorImage._gesture.addListener(_update);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _update());
+  }
+
+  @override
+  void didUpdateWidget(_SharpPdfPatch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _update());
+  }
+
+  @override
+  void dispose() {
+    PdfEditorImage._gesture.removeListener(_update);
+    _cancel?.cancel();
+    _image?.dispose();
+    super.dispose();
+  }
+
+  Future<void> _update() async {
+    if (!mounted || PdfEditorImage._gestureOn) return;
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.hasSize || box.size.isEmpty) return;
+    final view = View.of(context);
+    final screen = Offset.zero & (view.physicalSize / view.devicePixelRatio);
+    final toScreen = box.getTransformTo(null);
+    // device pixels per unit of this box
+    final s = toScreen.getMaxScaleOnAxis() * view.devicePixelRatio;
+    final fullW = box.size.width * s, fullH = box.size.height * s;
+    final ask = ++_asked;
+    // the whole page drawn as sharp as the screen shows it already
+    if (fullW * fullH <= PdfEditorImage._maxRenderPixels * 1.1) {
+      if (_image != null) _drop();
+      return;
+    }
+    final visible = MatrixUtils.inverseTransformRect(
+      toScreen,
+      screen,
+    ).intersect(Offset.zero & box.size);
+    if (visible.isEmpty) return _drop();
+    if (_rect != null && _image != null &&
+        (_image!.width - visible.width * s).abs() < 2 &&
+        _rect!.contains(visible.topLeft) &&
+        _rect!.contains(visible.bottomRight - const Offset(.01, .01))) {
+      return; // already drawn at this zoom
+    }
+    _cancel?.cancel();
+    final cancel = _cancel = widget.page.createCancellationToken();
+    final watch = Stopwatch()..start();
+    final drawn = await widget.page.render(
+      x: (visible.left * s).floor(),
+      y: (visible.top * s).floor(),
+      width: (visible.width * s).ceil(),
+      height: (visible.height * s).ceil(),
+      fullWidth: fullW,
+      fullHeight: fullH,
+      cancellationToken: cancel,
+    );
+    if (drawn == null) return;
+    try {
+      final image = await drawn.createImage();
+      LagRecorder.addSpan(
+        'sharp pdf part (background)',
+        watch.elapsedMicroseconds,
+      );
+      if (!mounted || ask != _asked) return image.dispose();
+      _image?.dispose();
+      setState(() {
+        _image = image;
+        _rect = Rect.fromLTWH(
+          (visible.left * s).floor() / s,
+          (visible.top * s).floor() / s,
+          image.width / s,
+          image.height / s,
+        );
+      });
+    } finally {
+      drawn.dispose();
+    }
+  }
+
+  void _drop() {
+    if (_image == null) return;
+    _image!.dispose();
+    setState(() => _image = _rect = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final image = _image, rect = _rect;
+    if (image == null || rect == null) return const SizedBox.expand();
+    return Stack(
+      children: [
+        Positioned.fromRect(
+          rect: rect,
+          child: RawImage(image: image, fit: BoxFit.fill),
+        ),
+      ],
+    );
   }
 }

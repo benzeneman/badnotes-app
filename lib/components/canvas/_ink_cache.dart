@@ -588,6 +588,12 @@ class _Tiles {
   /// Tiles being made, across all pages: each is a little work for the GPU,
   /// and many at once held up frames.
   static var _making = 0;
+
+  /// Pages (and layers) whose tiles waited on another's being made: woken
+  /// when any tile is done. Only the page that made a tile was woken before,
+  /// so tiles on screen of another page, or another layer, waited for some
+  /// other repaint and stayed blurry (stretched) after a zoom stopped.
+  static final _waiting = <_Tiles>{};
   // Two: four at once (512 px of thick ink each) took the tablet's GPU 40 to
   // 77 ms right after a pinch, a hitch as the fingers lifted.
   static const _atOnce = 2;
@@ -738,8 +744,6 @@ class _Tiles {
     // While zooming in, one at a time, for the zoom shown: made only once
     // the zoom stopped, the ink stayed blurry all through a pinch. Zooming
     // out, the finer tiles there are do.
-    // the same zoom as the last paint: only scrolling or panning
-    final panning = _lastScale == scale;
     if (_lastScale case final last? when last != scale) {
       _zoomingIn = scale > last;
     }
@@ -753,20 +757,49 @@ class _Tiles {
     // tile of a scribbled page took the GPU 100-270 ms, every frame of the
     // pinch waiting on it (zoom benchmark: zooming out all the way after
     // zooming in, 6 frames in 1.5 s).
-    final atOnce = InkCache.pinchZoom.value
+    // Moving at all, none: sliding at 230% made 14-25 tiles a second (the
+    // zoom read back a hair different on some frames, so it didn't count as
+    // panning), each 30-125 ms of GPU under the frames. Stretched images
+    // meanwhile; [moving] turns off 180 ms after the last move and repaints.
+    final atOnce = InkCache.pinchZoom.value || InkCache.moving.value
         ? 0
         : InkCache.zooming
         ? (zoomingIn ? 2 : 0)
-        : InkCache.moving.value && panning
-        ? 0
         // erasing changes tiles on every move: one at a time then, four
         // made again each move of the eraser held it up
         : InkCache.erasing.value
         ? 1
         : _atOnce;
     for (final tile in wanted) {
-      if (_making >= atOnce) break;
+      if (_making >= atOnce) {
+        // the GPU is busy with others' tiles: woken when one is done
+        if (atOnce > 0) _waiting.add(this);
+        break;
+      }
       _make(tile, scale, on(tile.area), draw);
+    }
+    // At rest with the screen's tiles all made: those a tile beyond it too,
+    // so a slide shows sharp ink straight away.
+    if (wanted.isEmpty && atOnce > 0 && !InkCache.zooming) {
+      final ring = visible.inflate(side).intersect(page);
+      for (int y = (ring.top / side).floor();
+          y <= ((ring.bottom - 1e-6) / side).floor() && _making < atOnce;
+          y++) {
+        for (int x = (ring.left / side).floor();
+            x <= ((ring.right - 1e-6) / side).floor() && _making < atOnce;
+            x++) {
+          final area = Rect.fromLTWH(x * side, y * side, side, side)
+              .intersect(page);
+          if (area.isEmpty) continue;
+          final tile = level.putIfAbsent((x, y), () => _Tile(area));
+          tile.lastUsed = _paints;
+          if (tile.image != null || tile.making) continue;
+          _make(tile, scale, [
+            for (final stroke in strokes)
+              if (InkCache.strokeArea(stroke).overlaps(area)) stroke,
+          ], draw);
+        }
+      }
     }
     _trim(scale);
     return (draws: draws, covered: covered, all: all);
@@ -868,8 +901,13 @@ class _Tiles {
           picture.dispose();
           tile.making = false;
           _making--;
-          // the next ones
+          // the next ones, here and on pages that waited
           if (!_disposed) ready.value++;
+          final waiting = List.of(_waiting);
+          _waiting.clear();
+          for (final tiles in waiting) {
+            if (!tiles._disposed && tiles != this) tiles.ready.value++;
+          }
         });
   }
 
@@ -900,6 +938,7 @@ class _Tiles {
 
   void dispose() {
     _disposed = true;
+    _waiting.remove(this);
     _wake?.cancel();
     for (final level in _levels.values) {
       for (final tile in level.values) {

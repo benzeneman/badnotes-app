@@ -19,6 +19,7 @@ import 'package:badnotes/components/canvas/invert_widget.dart';
 import 'package:badnotes/components/editor/page_pins.dart';
 import 'package:badnotes/components/editor/sticky_note_dialog.dart';
 import 'package:badnotes/data/file_manager/file_manager.dart';
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:badnotes/data/prefs.dart';
 import 'package:badnotes/pages/editor/editor.dart';
 import 'package:badnotes/data/extensions/json_int.dart';
