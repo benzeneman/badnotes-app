@@ -173,22 +173,26 @@ void main() {
       );
       final cache = InkCache();
       await _pixels(page, cache, 2);
-      // the 2x image is made before the pinch starts (in CI it was sometimes
-      // still being made on the first frame of the pinch)
+      // the 2x image is made before the pinch starts
       await Future<void>.delayed(const Duration(milliseconds: 300));
       await _pixels(page, cache, 2);
       final want = await _pixels(page, null, 0.5);
+      final blank = Uint8List(want.length)..fillRange(0, want.length, 255);
+      final ink = _differing(want, blank);
+      // While pinching, the 2x image is shown shrunk (nothing is made while
+      // moving, see 5db0e27): softer than drawn at 0.5, but the ink is there.
       for (int i = 0; i < 6; i++) {
         InkCache.markMoving();
         final shown = await _pixels(page, cache, 0.5);
         expect(
-          _differing(shown, want),
-          lessThan(want.length ~/ 4 ~/ 20),
-          reason: 'frame $i of the pinch',
+          _differing(shown, blank),
+          greaterThan(ink ~/ 2),
+          reason: 'ink gone on frame $i of the pinch',
         );
         await Future<void>.delayed(const Duration(milliseconds: 40));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // the fingers lift: made at 0.5 in the background
+      await _sharpSoon(page, cache, 0.5, want, want.length ~/ 4 ~/ 20);
       cache.dispose();
     });
   });
