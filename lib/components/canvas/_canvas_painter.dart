@@ -1440,35 +1440,51 @@ class CanvasPainter extends CustomPainter {
     final paint = Paint()
       ..filterQuality = _imageQuality(canvas, scale)
       ..isAntiAlias = false;
+    // The eraser's holes since each tile was made: cleared out of it where
+    // they are, as on the page's image ([_paintInk]), not its strokes drawn
+    // again on every move. All the tiles' holes in one layer: a layer for
+    // each tile was a render pass each, 20 to 40 a frame zoomed in on a busy
+    // page, and erasing took the tablet's GPU 50 to 90 ms a frame.
+    final holed = <(TileDraw, ui.Image, Rect)>[];
+    Rect? holedArea;
     for (final tile in draws) {
-      if (tile.image case final image?) {
-        // The eraser's holes since the tile was made: cleared out of it in
-        // a layer only where they are, as on the page's image ([_paintInk]),
-        // not its strokes drawn again on every move.
-        final holesArea = tile.newHoles.isEmpty
-            ? null
-            : _newHolesArea(tile.newHoles)?.intersect(tile.to);
-        if (holesArea == null || holesArea.isEmpty) {
-          canvas.drawImageRect(image, tile.from, tile.to, paint);
-        } else {
-          canvas.save();
-          canvas.clipRect(
-            holesArea,
-            clipOp: ui.ClipOp.difference,
-            doAntiAlias: false,
-          );
-          canvas.drawImageRect(image, tile.from, tile.to, paint);
-          canvas.restore();
-          canvas.saveLayer(holesArea, Paint());
-          canvas.clipRect(holesArea, doAntiAlias: false);
-          canvas.drawImageRect(image, tile.from, tile.to, paint);
-          LagRecorder.span(
-            'tile holes clear',
-            () => _cutNewHoles(canvas, tile.newHoles),
-          );
-          canvas.restore();
-        }
+      final image = tile.image;
+      if (image == null) continue;
+      final holesArea = tile.newHoles.isEmpty
+          ? null
+          : _newHolesArea(tile.newHoles)?.intersect(tile.to);
+      if (holesArea == null || holesArea.isEmpty) {
+        canvas.drawImageRect(image, tile.from, tile.to, paint);
+        continue;
       }
+      canvas.save();
+      canvas.clipRect(
+        holesArea,
+        clipOp: ui.ClipOp.difference,
+        doAntiAlias: false,
+      );
+      canvas.drawImageRect(image, tile.from, tile.to, paint);
+      canvas.restore();
+      holed.add((tile, image, holesArea));
+      holedArea = holedArea?.expandToInclude(holesArea) ?? holesArea;
+    }
+    if (holedArea != null) {
+      canvas.saveLayer(holedArea, Paint());
+      for (final (tile, image, holesArea) in holed) {
+        // each tile's own holes, only on it: a hole older than another
+        // tile's image would clear ink written there since
+        canvas.save();
+        canvas.clipRect(holesArea, doAntiAlias: false);
+        canvas.drawImageRect(image, tile.from, tile.to, paint);
+        LagRecorder.span(
+          'tile holes clear',
+          () => _cutNewHoles(canvas, tile.newHoles),
+        );
+        canvas.restore();
+      }
+      canvas.restore();
+    }
+    for (final tile in draws) {
       if (!tile.direct && tile.over.isEmpty) continue;
       canvas.save();
       canvas.clipRect(tile.to, doAntiAlias: false);
