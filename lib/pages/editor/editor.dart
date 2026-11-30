@@ -360,7 +360,11 @@ class EditorState extends State<Editor> {
       if (!mounted ||
           coreInfo.readOnlyReason != .placeholder ||
           NoteLocks.isProtected(path) ||
-          !picture.existsSync()) {
+          !picture.existsSync() ||
+          // the note opens where it was left only if that view is still
+          // remembered (this run of the app, the last few notes); else it
+          // opens elsewhere and the picture would jump to it
+          CanvasTransformCache.get(path) == null) {
         return;
       }
       // decoded before it shows, not blank for its first frames; the
@@ -8126,10 +8130,13 @@ class EditorState extends State<Editor> {
                   setState(() => _openingPicture = null);
                   unawaited(FileImage(picture).evict());
                 },
+                // one to one, where it was taken: stretched to cover a
+                // differently sized view (tabs, another layout) it showed the
+                // page bigger than the note opened, then jumped
                 child: Image.file(
                   picture,
-                  fit: BoxFit.cover,
-                  alignment: Alignment.topCenter,
+                  fit: BoxFit.none,
+                  alignment: Alignment.topLeft,
                   gaplessPlayback: true,
                 ),
               ),
