@@ -168,11 +168,19 @@ class CanvasPainter extends CustomPainter {
   /// Whether it was drawn.
   bool _paintPinchPicture(Canvas canvas, Size size) {
     final cache = inkCache;
-    if (cache == null || !InkCache.pinchZoom.value) return false;
+    if (cache == null) return false;
+    if (!InkCache.pinchZoom.value) {
+      cache.dropPinchTiles();
+      return false;
+    }
     var image = cache.pinchImage;
     final signature = _inkSignature(size);
     if (image != null && cache.pinchImageOf != signature) {
+      final pinching = cache.pinchTiles != null;
       cache.dropPinchImage();
+      // the ink changed during the pinch: the tiles from before it would
+      // show it as it was
+      if (pinching) cache.pinchTiles = [];
       image = null;
     }
     if (image == null) {
@@ -189,6 +197,19 @@ class CanvasPainter extends CustomPainter {
       Paint()
         ..filterQuality = _imageQuality(canvas, image.width / size.width),
     );
+    // the sharp tiles that were on screen, over it: the picture is made for
+    // the whole page, at about the size of the page fitting the screen
+    final tiles = cache.pinchTiles ??= cache.sharpTiles(
+      layer: onlyLayer,
+      invert: invert,
+    );
+    if (tiles.isNotEmpty) {
+      final paint = Paint()..isAntiAlias = false;
+      for (final (tile, from, to) in tiles) {
+        paint.filterQuality = _imageQuality(canvas, from.width / to.width);
+        canvas.drawImageRect(tile, from, to, paint);
+      }
+    }
     return true;
   }
 

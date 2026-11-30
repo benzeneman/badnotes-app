@@ -66,6 +66,44 @@ class InkCache {
     pinchImage?.dispose();
     pinchImage = null;
     pinchImageOf = null;
+    dropPinchTiles();
+  }
+
+  /// The sharp tiles on screen as a pinch began (clones of their images,
+  /// [from] in the image, [to] on the page), shown over [pinchImage]: that
+  /// is about 4 MP for the whole page, so zoomed in and pinching out it was
+  /// stretched 2-3x and the page looked blurred until the fingers lifted.
+  /// Null when not taken for this pinch yet.
+  List<(ui.Image, Rect, Rect)>? pinchTiles;
+
+  void dropPinchTiles() {
+    for (final (image, _, _) in pinchTiles ?? const <(ui.Image, Rect, Rect)>[]) {
+      image.dispose();
+    }
+    pinchTiles = null;
+  }
+
+  /// The tiles drawn on the last frame for [layer] that were up to date (no
+  /// eraser holes or strokes over them), as clones for [pinchTiles].
+  List<(ui.Image, Rect, Rect)> sharpTiles({
+    required int? layer,
+    required bool invert,
+  }) {
+    final tiles = _tiles[(layer, invert)];
+    if (tiles == null) return [];
+    final sharp = <(ui.Image, Rect, Rect)>[];
+    for (final draw in tiles.lastDraws) {
+      final image = draw.image;
+      if (image == null || draw.newHoles.isNotEmpty || draw.over.isNotEmpty) {
+        continue;
+      }
+      try {
+        sharp.add((image.clone(), draw.from, draw.to));
+      } on StateError {
+        // made again since, and let go of
+      }
+    }
+    return sharp;
   }
   static Timer? _stopTimer;
 
@@ -581,6 +619,9 @@ class _Tiles {
   var _paints = 0;
   var _disposed = false;
 
+  /// The tiles drawn on the last paint, see [InkCache.sharpTiles].
+  var lastDraws = const <TileDraw>[];
+
   /// The tiles' scale on the last paint, to tell zooming in from out.
   double? _lastScale;
   var _zoomingIn = false;
@@ -802,6 +843,7 @@ class _Tiles {
       }
     }
     _trim(scale);
+    lastDraws = draws;
     return (draws: draws, covered: covered, all: all);
   }
 
