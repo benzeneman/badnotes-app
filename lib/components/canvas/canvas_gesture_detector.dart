@@ -695,10 +695,15 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     // can be narrower than it (a tablet held sideways): it's their edges that
     // are kept at the screen's edges, not the column's. The column's, and
     // zoomed in at a side there was a dark band beside the page.
-    final pagesWidth = widget.pages.fold(
-      0.0,
-      (widest, page) => max(widest, min(page.size.width, width)),
-    );
+    // Two pages to a row: the row is both pages and the gap between them,
+    // the whole width. Measured as one page, zoomed in only the middle of the
+    // row could be reached and every move was pulled back there.
+    final pagesWidth = CanvasGestureDetector.spread(width)
+        ? width
+        : widget.pages.fold(
+            0.0,
+            (widest, page) => max(widest, min(page.size.width, width)),
+          );
     final margin = (width - (pagesWidth > 0 ? pagesWidth : width)) / 2;
     final shown = (pagesWidth > 0 ? pagesWidth : width) * scale;
     final x = _keepInView(translation.x + margin * scale, shown, width);
