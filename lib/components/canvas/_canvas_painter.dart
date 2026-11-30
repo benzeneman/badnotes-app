@@ -186,7 +186,8 @@ class CanvasPainter extends CustomPainter {
       image,
       Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
       Offset.zero & size,
-      Paint()..filterQuality = _imageQuality,
+      Paint()
+        ..filterQuality = _imageQuality(canvas, image.width / size.width),
     );
     return true;
   }
@@ -538,7 +539,7 @@ class CanvasPainter extends CustomPainter {
             ),
             Rect.fromLTWH(0, 0, image.width / scale, image.height / scale),
             // smoother when drawn smaller than it was made
-            Paint()..filterQuality = _imageQuality,
+            Paint()..filterQuality = _imageQuality(canvas, scale),
           );
         }
 
@@ -1028,17 +1029,28 @@ class CanvasPainter extends CustomPainter {
   /// Screen pixels per unit of the page that ink is being drawn at now.
   static double _drawScale = 1;
 
-  /// How smoothly images are scaled when drawn. While erasing, zooming,
-  /// panning or pinching, low (bilinear): medium (trilinear, with mipmaps)
-  /// resampled every image on every frame and cost the GPU hundreds of ms a
-  /// frame on a busy page. Sharp again (medium) the moment it settles.
-  static ui.FilterQuality get _imageQuality =>
-      InkCache.erasing.value ||
-          InkCache.pinchZoom.value ||
-          InkCache.moving.value ||
-          InkCache.zooming
-      ? ui.FilterQuality.low
-      : ui.FilterQuality.medium;
+  /// How smoothly an image made at [imagePixels] pixels per unit of what
+  /// [canvas] draws in is scaled. While erasing, zooming, panning or
+  /// pinching, low (bilinear): medium (trilinear, with mipmaps) resampled
+  /// every image on every frame and cost the GPU hundreds of ms a frame on a
+  /// busy page. But drawn much smaller than made, as while pinching out,
+  /// bilinear skips pixels: thin lines broke up and the page looked blurred
+  /// until the fingers lifted. Those keep medium unless erasing (the images
+  /// don't change while moving, so their mipmaps are made once). Sharp again
+  /// (medium) the moment it settles.
+  static ui.FilterQuality _imageQuality(Canvas canvas, double imagePixels) {
+    if (InkCache.erasing.value) return ui.FilterQuality.low;
+    if (!InkCache.pinchZoom.value &&
+        !InkCache.moving.value &&
+        !InkCache.zooming) {
+      return ui.FilterQuality.medium;
+    }
+    final m = canvas.getTransform();
+    final shown = sqrt(m[0] * m[0] + m[1] * m[1]);
+    return shown < imagePixels * 0.7
+        ? ui.FilterQuality.medium
+        : ui.FilterQuality.low;
+  }
 
   /// A line [width] units wide, drawn at [scale] pixels per unit: lines
   /// thinner than a pixel are drawn a pixel wide but see-through, as much
@@ -1133,7 +1145,11 @@ class CanvasPainter extends CustomPainter {
             done.image.height.toDouble(),
           ),
           done.area,
-          Paint()..filterQuality = _imageQuality,
+          Paint()
+            ..filterQuality = _imageQuality(
+              canvas,
+              done.image.width / done.area.width,
+            ),
         );
         return;
       }
@@ -1422,7 +1438,7 @@ class CanvasPainter extends CustomPainter {
     // Hard edges: smoothed, two tiles side by side each half covered the
     // pixels where they meet, and a faint line showed through the ink.
     final paint = Paint()
-      ..filterQuality = _imageQuality
+      ..filterQuality = _imageQuality(canvas, scale)
       ..isAntiAlias = false;
     for (final tile in draws) {
       if (tile.image case final image?) {
