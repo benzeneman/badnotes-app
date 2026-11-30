@@ -659,9 +659,10 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
     // past the top or bottom of the row) moves the pages only 15% as far,
     // and _settle springs them back when it lifts. Only across the pages:
     // along them the pull past the first/last page (adds a page) has it.
-    // Not while pinching: the page is kept in view then, as before.
-    if (InteractiveCanvasViewer.fingersDown &&
-        !InteractiveCanvasViewer.pinching) {
+    // Two fingers too: in a notebook the pages are mostly moved with two
+    // fingers (one writes), and kept hard in view then the rubber band
+    // never showed on the tablet.
+    if (InteractiveCanvasViewer.fingersDown) {
       if (CanvasGestureDetector.horizontal) {
         adjustmentY += _rubberY = _rubber(_rubberY, -adjustmentY);
       } else {

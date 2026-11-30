@@ -1426,7 +1426,32 @@ class CanvasPainter extends CustomPainter {
       ..isAntiAlias = false;
     for (final tile in draws) {
       if (tile.image case final image?) {
-        canvas.drawImageRect(image, tile.from, tile.to, paint);
+        // The eraser's holes since the tile was made: cleared out of it in
+        // a layer only where they are, as on the page's image ([_paintInk]),
+        // not its strokes drawn again on every move.
+        final holesArea = tile.newHoles.isEmpty
+            ? null
+            : _newHolesArea(tile.newHoles)?.intersect(tile.to);
+        if (holesArea == null || holesArea.isEmpty) {
+          canvas.drawImageRect(image, tile.from, tile.to, paint);
+        } else {
+          canvas.save();
+          canvas.clipRect(
+            holesArea,
+            clipOp: ui.ClipOp.difference,
+            doAntiAlias: false,
+          );
+          canvas.drawImageRect(image, tile.from, tile.to, paint);
+          canvas.restore();
+          canvas.saveLayer(holesArea, Paint());
+          canvas.clipRect(holesArea, doAntiAlias: false);
+          canvas.drawImageRect(image, tile.from, tile.to, paint);
+          LagRecorder.span(
+            'tile holes clear',
+            () => _cutNewHoles(canvas, tile.newHoles),
+          );
+          canvas.restore();
+        }
       }
       if (!tile.direct && tile.over.isEmpty) continue;
       canvas.save();

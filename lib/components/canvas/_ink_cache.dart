@@ -461,14 +461,16 @@ class InkCache {
   }
 }
 
-/// A tile to draw: [image]'s part [from] at [to] on the page, then [over]
-/// on top as they are; or, with no image ([direct]), the ink on [to] as it
-/// is. See [InkCache.tiles].
+/// A tile to draw: [image]'s part [from] at [to] on the page, with
+/// [newHoles] (the eraser's holes since it was made, see [InkLayer.newHoles])
+/// cleared out of it, then [over] on top as they are; or, with no image
+/// ([direct]), the ink on [to] as it is. See [InkCache.tiles].
 typedef TileDraw = ({
   ui.Image? image,
   Rect from,
   Rect to,
   List<Stroke> over,
+  List<(Stroke, int)> newHoles,
   bool direct,
 });
 
@@ -481,6 +483,14 @@ class _Tile {
   var strokes = const <Stroke>[];
   var versions = const <int>[];
   var making = false;
+
+  /// How the strokes looked when the image was started, see [grownHoles].
+  _Looks? looks;
+
+  /// When the image was last started, on [_clock], for remaking it at most
+  /// every [_Tiles._holesEvery] while erasing.
+  var startedAt = -1 << 40;
+  static final _clock = Stopwatch()..start();
 
   /// Used to keep the tiles last looked at, see [_Tiles._trim].
   var lastUsed = 0;
@@ -497,6 +507,54 @@ class _Tile {
       }
     }
     return true;
+  }
+
+  /// When the only change to the strokes on the image is holes the eraser
+  /// cut since it was started: each stroke with new holes and how many it
+  /// had on the image (as [_InkImage._grownHoles]). Null otherwise, or if a
+  /// stroke not cut (one the eraser left alone, a filter) is under a new
+  /// hole: the holes are cleared out of all the ink of the tile at once.
+  List<(Stroke, int)>? grownHoles(List<Stroke> on) {
+    final looks = this.looks;
+    if (image == null || looks == null || on.length != strokes.length) {
+      return null;
+    }
+    final grown = <(Stroke, int)>[];
+    final same = <Stroke>[];
+    for (int i = 0; i < on.length; i++) {
+      final stroke = on[i];
+      if (identical(stroke, strokes[i]) && stroke.version == versions[i]) {
+        same.add(stroke);
+        continue;
+      }
+      final look = looks.looks[i], holes = looks.holes[i], now = stroke.holes;
+      if (!identical(stroke.lineage, look.lineage) ||
+          stroke.length != look.points ||
+          stroke.options.size != look.size ||
+          stroke.color != look.color ||
+          stroke.flatEnds != look.flatEnds ||
+          now.length < holes.length ||
+          (holes.isNotEmpty && now[holes.length - 1] != holes.last)) {
+        return null;
+      }
+      if (now.length > holes.length) {
+        grown.add((stroke, holes.length));
+      } else {
+        same.add(stroke);
+      }
+    }
+    if (grown.isEmpty || same.isEmpty) return grown;
+    final cut = <({Offset center, double radius})>{
+      for (final (stroke, from) in grown) ...stroke.holes.skip(from),
+    };
+    for (final stroke in same) {
+      for (final hole in cut) {
+        if (stroke.touchedBy(hole.center, hole.center, hole.radius)) {
+          return null;
+        }
+      }
+    }
+    return grown;
   }
 
   void dispose() {
@@ -530,6 +588,11 @@ class _Tiles {
 
   /// Tiles kept for a page, about a megabyte each.
   static const _kept = 40;
+
+  /// A tile only the eraser's holes changed is made again at most this
+  /// often (ms); its image with the new holes cleared out shows meanwhile.
+  static const _holesEvery = 150;
+  Timer? _wake;
 
   ({List<TileDraw> draws, Path covered, bool all}) paint(
     Size size,
@@ -591,11 +654,41 @@ class _Tiles {
             from: pixels,
             to: area,
             over: want.sublist(tile.strokes.length),
+            newHoles: const <(Stroke, int)>[],
             direct: false,
           ));
           covered.addRect(area);
           if (want.length != tile.strokes.length && !tile.making) {
             wanted.add(tile);
+          }
+          continue;
+        }
+        // Erased there (only holes cut since it was made): its image, with
+        // the new holes cleared out over it, and made again at most every
+        // [_holesEvery]. Drawn as it is instead, every move of the eraser
+        // drew the tile's strokes (and their highlighter layer) again: 36 to
+        // 79 ms a frame zoomed in on a tablet.
+        if (tile.grownHoles(want) case final grown?) {
+          draws.add((
+            image: tile.image!,
+            from: pixels,
+            to: area,
+            over: const <Stroke>[],
+            newHoles: grown,
+            direct: false,
+          ));
+          covered.addRect(area);
+          if (!tile.making) {
+            final wait =
+                _holesEvery - (_Tile._clock.elapsedMilliseconds - tile.startedAt);
+            if (wait <= 0) {
+              wanted.add(tile);
+            } else {
+              _wake ??= Timer(Duration(milliseconds: wait), () {
+                _wake = null;
+                if (!_disposed) ready.value++;
+              });
+            }
           }
           continue;
         }
@@ -612,6 +705,7 @@ class _Tiles {
             from: pixels,
             to: area,
             over: const <Stroke>[],
+            newHoles: const <(Stroke, int)>[],
             direct: true,
           ));
           covered.addRect(area);
@@ -715,6 +809,7 @@ class _Tiles {
         ),
         to: area,
         over: const <Stroke>[],
+        newHoles: const <(Stroke, int)>[],
         direct: false,
       );
     }
@@ -739,6 +834,9 @@ class _Tiles {
     final picture = recorder.endRecording();
     final kept = List.of(strokes);
     final versions = [for (final stroke in kept) stroke.version];
+    // taken now: the eraser goes on cutting while it's made
+    final looks = _InkImage._looksOf(kept);
+    tile.startedAt = _Tile._clock.elapsedMilliseconds;
     tile.making = true;
     _making++;
     InkCache.tilesMade++;
@@ -754,6 +852,7 @@ class _Tiles {
           tile.image = image;
           tile.strokes = kept;
           tile.versions = versions;
+          tile.looks = looks;
           ready.value++;
         })
         .catchError((Object e, StackTrace stack) {
@@ -795,6 +894,7 @@ class _Tiles {
 
   void dispose() {
     _disposed = true;
+    _wake?.cancel();
     for (final level in _levels.values) {
       for (final tile in level.values) {
         tile.dispose();
