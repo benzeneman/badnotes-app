@@ -346,6 +346,7 @@ class EditorState extends State<Editor> {
     stows.floatingToolbarEdge.addListener(_toolbarMoved);
     // dropped at the top, the floating bar's pen glides up into the header
     FloatingToolbar.topIsHeader = _topIsHeader;
+    FloatingToolbar.headerCenter = _headerCenter;
     // the page as it was left, shown at once while the note opens
     widget.initialPath.then((path) async {
       final picture = FileManager.getFile('$path.open.png');
@@ -5608,16 +5609,24 @@ class EditorState extends State<Editor> {
           builder: (context, _, _) => _toolbar(
             context,
             ToolbarPart.header,
-            // the tools come into the header (the pen glided up to it)
-            // and leave it softly, not all at once
-            title: AnimatedSwitcher(
-              duration: BnMotion.normal,
+            // the tools grow out of the pen that glided up to the
+            // header's middle, as if it opened there; and leave softly
+            title: KeyedSubtree(
+              key: _headerTitleKey,
+              child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              reverseDuration: BnMotion.fast,
               switchInCurve: Curves.easeOutCubic,
               switchOutCurve: Curves.easeIn,
               transitionBuilder: (child, animation) => FadeTransition(
                 opacity: animation,
                 child: ScaleTransition(
-                  scale: Tween(begin: 0.92, end: 1.0).animate(animation),
+                  scale: Tween(
+                    begin: child.key == const ValueKey('header tools')
+                        ? 0.3
+                        : 0.92,
+                    end: 1.0,
+                  ).animate(animation),
                   child: child,
                 ),
               ),
@@ -5642,6 +5651,7 @@ class EditorState extends State<Editor> {
                       style: BnType.caption.copyWith(color: colors.muted),
                     ),
                   ),
+              ),
             ),
             centerTitle: true,
             undoPill: docked ? _undoRedo(context, floating: false) : null,
@@ -5787,6 +5797,17 @@ class EditorState extends State<Editor> {
       _headerHasTools(context) &&
       MediaQuery.sizeOf(context).width >= 1000 &&
       const {-1, 0}.contains(stows.floatingToolbarEdge.value);
+
+  /// Around the header's middle ("Page 1 of 2", or the tools).
+  final _headerTitleKey = GlobalKey();
+
+  /// The middle of the header's middle (global), for the floating bar's pen
+  /// to glide into ([FloatingToolbar.headerCenter]).
+  Offset? _headerCenter() {
+    final box = _headerTitleKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    return box.localToGlobal(box.size.center(Offset.zero));
+  }
 
   /// Whether the tools would be in the header with the bar at the top,
   /// for [FloatingToolbar.topIsHeader].
@@ -7616,6 +7637,9 @@ class EditorState extends State<Editor> {
     final mainCanvas = Stack(
       key: _canvasStackKey,
       fit: StackFit.expand,
+      // the floating bar's pen glides up over the header into it; the
+      // canvas clips itself
+      clipBehavior: Clip.none,
       children: [
         Listener(
           onPointerDown: _onCanvasPointerDown,
@@ -8943,6 +8967,7 @@ class EditorState extends State<Editor> {
     LagRecorder.step('editor dispose');
     if (FloatingToolbar.topIsHeader == _topIsHeader) {
       FloatingToolbar.topIsHeader = null;
+      FloatingToolbar.headerCenter = null;
     }
     EditorSignals.covered.removeListener(_onCovered);
     NoteLocks.unlocked.removeListener(_checkLock);
