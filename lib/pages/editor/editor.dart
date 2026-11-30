@@ -1795,6 +1795,8 @@ class EditorState extends State<Editor> {
   /// there. A pen's stroke that had just started is dropped: it was only the
   /// hold.
   Future<void> _onCanvasLongPress(Offset globalPosition) async {
+    // presenting: a laser held still is pointing, never asking for a menu
+    if (currentTool is LaserPointer) return;
     if (_toolsHidden) {
       final end = await showAppleDialog<bool>(
         context: context,
@@ -2383,6 +2385,8 @@ class EditorState extends State<Editor> {
 
   void _onCanvasPointerDown(PointerDownEvent event) {
     if (currentTool is LaserPointer) LaserPointer.noteActivity();
+    // a hand coming down as the laser lifts is resting, not scrolling
+    PalmRejection.laserActive = currentTool is LaserPointer;
     _pointersDown++;
     if (_pointersDown >= 2) _hadMultiTouch = true;
     _tapDownAt = _pointersDown == 1 ? event.position : null;
