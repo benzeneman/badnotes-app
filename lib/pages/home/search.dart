@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:ui' as ui;
+import 'dart:math';
 
 import 'package:badnotes/components/editor/handwriting_ocr.dart';
 import 'package:badnotes/components/home/folder_info.dart';
@@ -12,13 +12,13 @@ import 'package:badnotes/components/home/quick_board_view.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
 import 'package:badnotes/components/ui/ui.dart';
 import 'package:badnotes/data/locks.dart';
-import 'package:badnotes/data/editor/editor_core_info.dart';
-import 'package:badnotes/data/editor/editor_exporter.dart';
 import 'package:badnotes/data/file_manager/file_manager.dart';
 import 'package:badnotes/data/prefs.dart';
 import 'package:badnotes/pages/editor/editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
+import 'package:go_router/go_router.dart';
+import 'package:badnotes/data/routes.dart';
 
 /// A note's name and its recognized handwriting, page by page.
 class SearchDoc {
@@ -120,7 +120,12 @@ void openHomeSearch(BuildContext context) {
   );
 }
 
-enum _Kind { all, handwriting, notebooks, pins }
+enum _Kind { all, notebooks, folders, handwriting, pins }
+
+/// How often [q] is in [text] (lowercase), at least once: a misread letter
+/// still matched.
+int _count(String text, String q) =>
+    max(1, q.allMatches(text.toLowerCase()).length);
 
 class _SearchPanel extends HookWidget {
   const _SearchPanel();
@@ -161,22 +166,33 @@ class _SearchPanel extends HookWidget {
     }, [query.value]);
 
     final q = searched.value;
-    final pages = <(SearchDoc, int, String, List<Rect>)>[];
+    // inside notes: each notebook once, with the pages it was found on
+    final inNotes = <(SearchDoc, List<(int, String, int)>)>[];
     final notebooks = <SearchDoc>[];
+    final folders = <String>{};
     if (q.isNotEmpty) {
       for (final doc in docs.data ?? const <SearchDoc>[]) {
         // locked notebooks, and those in locked folders, stay out of search
         if (NoteLocks.isProtected(doc.path)) continue;
         if (doc.name.toLowerCase().contains(q)) notebooks.add(doc);
+        // the folders it's in, by their own name
+        final parts = doc.path.split('/')..removeLast();
+        for (var i = 1; i < parts.length; i++) {
+          if (parts[i].toLowerCase().contains(q)) {
+            folders.add(parts.sublist(0, i + 1).join('/'));
+          }
+        }
+        final found = <(int, String, int)>[];
         for (final (i, text) in doc.pages.indexed) {
           // a misread letter in the handwriting still matches
           if (matchesQuery(text, q)) {
             final ocr = i < doc.ocr.length ? doc.ocr[i] : null;
-            pages.add((doc, i, _matchedLine(ocr, doc, i, q), ocr?.find(q) ?? const []));
+            found.add((i, _matchedLine(ocr, doc, i, q), _count(text, q)));
           }
         }
+        if (found.isNotEmpty) inNotes.add((doc, found));
       }
-      pages.sort((a, b) => b.$1.modified.compareTo(a.$1.modified));
+      inNotes.sort((a, b) => b.$1.modified.compareTo(a.$1.modified));
     }
     final pins = q.isEmpty
         ? const <BoardItem>[]
@@ -189,7 +205,8 @@ class _SearchPanel extends HookWidget {
               ].any((t) => t.toLowerCase().contains(q)))
                 item,
           ];
-    final total = pages.length + notebooks.length + pins.length;
+    final matches = inNotes.fold(0, (n, e) => n + e.$2.fold(0, (m, p) => m + p.$3));
+    final total = inNotes.length + notebooks.length + folders.length + pins.length;
 
     void open(String path, {int? page}) {
       _remember(query.value);
@@ -251,17 +268,21 @@ class _SearchPanel extends HookWidget {
         : Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (pages.isNotEmpty &&
-                  (show == _Kind.all || show == _Kind.handwriting)) ...[
-                section('In handwriting'),
-                for (final (doc, page, line, rects) in pages.take(12))
-                  _PageHit(
-                    doc: doc,
-                    page: page,
-                    line: line,
-                    rects: rects,
-                    query: q,
-                    onTap: () => open(doc.path, page: page),
+              if (folders.isNotEmpty &&
+                  (show == _Kind.all || show == _Kind.folders)) ...[
+                section('Folders'),
+                for (final f in folders.take(20))
+                  BnMenuRow(
+                    icon: BnIcons.folder,
+                    label: f.split('/').last,
+                    trailingText: f.split('/').length > 2
+                        ? 'in ${f.split('/').sublist(1, f.split('/').length - 1).join(' › ')}'
+                        : 'Desk',
+                    onTap: () {
+                      _remember(query.value);
+                      Navigator.of(context).pop();
+                      context.go(HomeRoutes.browseFilePath(f));
+                    },
                   ),
                 const SizedBox(height: 18),
               ],
@@ -271,9 +292,26 @@ class _SearchPanel extends HookWidget {
                 for (final doc in notebooks.take(20))
                   BnMenuRow(
                     icon: BnIcons.notebook,
-                    label: doc.path.substring(1),
-                    trailingText: homeMeta(doc.modified),
+                    label: doc.name,
+                    trailingText: [
+                      _where(doc.path),
+                      homeMeta(doc.modified),
+                    ].join(' · '),
                     onTap: () => open(doc.path),
+                  ),
+                const SizedBox(height: 18),
+              ],
+              if (inNotes.isNotEmpty &&
+                  (show == _Kind.all || show == _Kind.handwriting)) ...[
+                section('Inside notes · $matches matches in ${inNotes.length} notebooks'),
+                // ponytail: first 30 notebooks; a "more" if anyone has more hits
+                for (final (doc, found) in inNotes.take(30))
+                  _NotebookHits(
+                    key: ValueKey(doc.path),
+                    doc: doc,
+                    found: found,
+                    query: q,
+                    onPage: (page) => open(doc.path, page: page),
                   ),
                 const SizedBox(height: 18),
               ],
@@ -434,8 +472,9 @@ class _SearchPanel extends HookWidget {
                       children: [
                         for (final (k, label, n) in [
                           (_Kind.all, 'All', total),
-                          (_Kind.handwriting, 'Handwriting', pages.length),
                           (_Kind.notebooks, 'Notebooks', notebooks.length),
+                          (_Kind.folders, 'Folders', folders.length),
+                          (_Kind.handwriting, 'Inside notes', inNotes.length),
                           (_Kind.pins, 'Quick notes', pins.length),
                         ])
                           // nothing there: faint, so the ones with results stand out
@@ -498,217 +537,192 @@ String _matchedLine(OcrPage? ocr, SearchDoc doc, int index, String q) {
   return '';
 }
 
-typedef _Shot = ({ui.Image image, double pageWidth});
-
-/// A small picture of a page, drawn from the note the first time it's
-/// shown and kept. One page is drawn at a time, after the results show.
-abstract final class _PageShots {
-  static final _shots = <String, Future<_Shot?>>{};
-  static Future<void> _queue = Future.value();
-
-  static Future<_Shot?> of(SearchDoc doc, int page) {
-    final key = '${doc.path}#$page#${doc.modified.millisecondsSinceEpoch}';
-    if (_shots.length > 40) _shots.remove(_shots.keys.first);
-    return _shots[key] ??= _draw(doc.path, page);
-  }
-
-  static Future<_Shot?> _draw(String path, int page) {
-    final done = Completer<_Shot?>();
-    _queue = _queue.then((_) async {
-      try {
-        final note = await EditorCoreInfo.loadFromFilePath(path);
-        if (page >= note.pages.length) return done.complete(null);
-        final width = note.pages[page].size.width;
-        final image = await EditorExporter.screenshotPage(
-          coreInfo: note,
-          pageIndex: page,
-          rasterizeAllStrokes: true,
-          pixelRatio: 180 / width,
-        );
-        done.complete((image: image, pageWidth: width));
-      } catch (_) {
-        done.complete(null);
-      }
-    });
-    return done.future;
-  }
+/// Where a note is: its folders, or the desk.
+String _where(String path) {
+  final parts = path.split('/')..removeLast();
+  return parts.length < 2 ? 'Desk' : parts.skip(1).join(' › ');
 }
 
-/// A page the words were found on, as a row: the page's picture with the
-/// match ringed, the note and when it was edited, the line that matched
-/// with the words highlighted, and its page.
-class _PageHit extends StatelessWidget {
-  const _PageHit({
-    required this.doc,
-    required this.page,
-    required this.line,
-    required this.rects,
-    required this.query,
-    required this.onTap,
-  });
+/// [text] with each [query] in it marked.
+List<TextSpan> markedSpans(String text, String query, BadNotesColors colors) {
+  final lower = text.toLowerCase();
+  final spans = <TextSpan>[];
+  var from = 0;
+  while (query.isNotEmpty) {
+    final i = lower.indexOf(query, from);
+    if (i < 0) break;
+    spans
+      ..add(TextSpan(text: text.substring(from, i)))
+      ..add(
+        TextSpan(
+          text: text.substring(i, i + query.length),
+          style: const TextStyle(
+            backgroundColor: Color(0xFFFFE58A),
+            color: Color(0xFF1C1C1E),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      );
+    from = i + query.length;
+  }
+  spans.add(TextSpan(text: text.substring(from)));
+  return spans;
+}
 
-  final SearchDoc doc;
+/// A page number chip, "p 12".
+class PageChip extends StatelessWidget {
+  const PageChip(this.page, {super.key});
+
+  /// From 0.
   final int page;
-  final String line, query;
-  final List<Rect> rects;
-  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = BadNotesColors.of(context);
-    List<TextSpan> marked(String text) {
-      final lower = text.toLowerCase();
-      final spans = <TextSpan>[];
-      var from = 0;
-      while (query.isNotEmpty) {
-        final i = lower.indexOf(query, from);
-        if (i < 0) break;
-        spans
-          ..add(TextSpan(text: text.substring(from, i)))
-          ..add(
-            TextSpan(
-              text: text.substring(i, i + query.length),
-              style: TextStyle(
-                backgroundColor: colors.accentSoft,
-                color: colors.accentStrong,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          );
-        from = i + query.length;
-      }
-      spans.add(TextSpan(text: text.substring(from)));
-      return spans;
-    }
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: const BorderRadius.all(Radius.circular(12)),
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Row(
-            spacing: 14,
-            children: [
-              SizedBox(
-                width: 58,
-                height: 78,
-                child: DecoratedBox(
-                  position: DecorationPosition.foreground,
-                  decoration: BoxDecoration(
-                    borderRadius: const BorderRadius.all(Radius.circular(5)),
-                    border: Border.all(color: colors.hairline),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: const BorderRadius.all(Radius.circular(5)),
-                    child: ColoredBox(
-                      color: Colors.white,
-                      child: FutureBuilder(
-                        future: _PageShots.of(doc, page),
-                        builder: (context, shot) => shot.data == null
-                            ? const SizedBox.expand()
-                            : CustomPaint(
-                                painter: _ShotPainter(shot.data!, rects),
-                              ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      doc.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: BnType.body.copyWith(
-                        color: colors.text,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    Text(
-                      homeMeta(doc.modified),
-                      style: BnType.caption.copyWith(color: colors.muted),
-                    ),
-                    if (line.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Text.rich(
-                        TextSpan(
-                          style: BnType.caption.copyWith(color: colors.text2),
-                          children: [
-                            const TextSpan(text: '“'),
-                            ...marked(line),
-                            const TextSpan(text: '”'),
-                          ],
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: colors.accentTint,
-                  borderRadius: const BorderRadius.all(Radius.circular(99)),
-                ),
-                child: Text(
-                  'Page ${page + 1} ›',
-                  style: BnType.caption.copyWith(color: colors.accentStrong),
-                ),
-              ),
-            ],
-          ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: colors.accentTint,
+        borderRadius: const BorderRadius.all(Radius.circular(6)),
+      ),
+      child: Text(
+        'p ${page + 1}',
+        style: BnType.micro.copyWith(
+          color: colors.accentStrong,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );
   }
 }
 
-/// The page's picture fitted in its box, top first, with the found lines
-/// ringed. The lines' rects are in the page's own units.
-class _ShotPainter extends CustomPainter {
-  const _ShotPainter(this.shot, this.rects);
+/// A notebook the words were found in, once: its name, where it is and how
+/// many matches on how many pages, then its first pages that matched with
+/// the line highlighted. More pages a few at a time, or all of them in the
+/// notebook's own search.
+class _NotebookHits extends HookWidget {
+  const _NotebookHits({
+    super.key,
+    required this.doc,
+    required this.found,
+    required this.query,
+    required this.onPage,
+  });
 
-  final _Shot shot;
-  final List<Rect> rects;
+  final SearchDoc doc;
+
+  /// Each page: its index, the line that matched, and how many matches.
+  final List<(int, String, int)> found;
+  final String query;
+  final void Function(int page) onPage;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final image = shot.image;
-    final scale = size.width / image.width;
-    canvas.drawImageRect(
-      image,
-      Offset.zero & Size(image.width.toDouble(), image.height.toDouble()),
-      Offset.zero & Size(size.width, image.height * scale),
-      Paint()..filterQuality = FilterQuality.medium,
+  Widget build(BuildContext context) {
+    final colors = BadNotesColors.of(context);
+    final shown = useState(2);
+    final matches = found.fold(0, (n, p) => n + p.$3);
+    final count = matches > 999
+        ? '${(matches / 1000).toStringAsFixed(1)}k'
+        : '$matches';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 12,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(BnIcons.notebook, size: 22, color: colors.text2),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  doc.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BnType.body.copyWith(
+                    color: colors.text,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                Text(
+                  '${_where(doc.path)} · $matches '
+                  'match${matches == 1 ? '' : 'es'} on ${found.length} '
+                  'page${found.length == 1 ? '' : 's'}',
+                  style: BnType.caption.copyWith(color: colors.muted),
+                ),
+                const SizedBox(height: 6),
+                for (final (page, line, n) in found.take(shown.value))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Material(
+                      color: colors.sunkenSoft,
+                      borderRadius: const BorderRadius.all(Radius.circular(8)),
+                      child: InkWell(
+                        borderRadius: const BorderRadius.all(Radius.circular(8)),
+                        onTap: () => onPage(page),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 8,
+                            children: [
+                              PageChip(page),
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    style: BnType.caption.copyWith(
+                                      color: colors.text2,
+                                    ),
+                                    children: markedSpans(line, query, colors),
+                                  ),
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              if (n > 1)
+                                Text(
+                                  '$n×',
+                                  style: BnType.micro.copyWith(
+                                    color: colors.muted,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                if (found.length > shown.value)
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      TextButton(
+                        onPressed: () => shown.value = min(
+                          shown.value + 5,
+                          found.length,
+                        ),
+                        child: Text(
+                          '+${min(5, found.length - shown.value)} more pages',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () => onPage(found.first.$1),
+                        child: Text('Open all $matches in notebook ›'),
+                      ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+          Text(count, style: BnType.caption.copyWith(color: colors.muted)),
+        ],
+      ),
     );
-    final unit = size.width / shot.pageWidth;
-    final ring = Paint()
-      ..color = const Color(0x992D3260)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
-    final fill = Paint()..color = const Color(0x2E2D3260);
-    for (final r in rects) {
-      final box = Rect.fromLTRB(
-        r.left * unit,
-        r.top * unit,
-        r.right * unit,
-        r.bottom * unit,
-      ).inflate(2);
-      final rounded = RRect.fromRectAndRadius(box, const Radius.circular(3));
-      canvas
-        ..drawRRect(rounded, fill)
-        ..drawRRect(rounded, ring);
-    }
   }
-
-  @override
-  bool shouldRepaint(_ShotPainter old) =>
-      old.shot != shot || old.rects != rects;
 }

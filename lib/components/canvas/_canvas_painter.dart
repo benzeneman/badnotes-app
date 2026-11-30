@@ -451,8 +451,13 @@ class CanvasPainter extends CustomPainter {
         // screen drawn as it is, sharp at any zoom, instead of an image
         // stretched (blurry) meanwhile. The pens are triangles worked out
         // once, quick for the GPU however many there are.
+        // Not while scrolling or zooming, though: then every frame drew all
+        // the strokes on screen as vectors (a scribbled page's hundreds of
+        // holed pieces, 27-57 ms of GPU a frame). The page's image, and
+        // coarser tiles, shown stretched below instead; sharp tiles come
+        // once it stops.
         final area = visible.inflate(8 / scale);
-        if (_quickToDraw(area)) {
+        if (!InkCache.moving.value && _quickToDraw(area)) {
           canvas.save();
           canvas.clipRect(area);
           drawArea(canvas, scale, area);
@@ -586,13 +591,41 @@ class CanvasPainter extends CustomPainter {
             return;
           }
           if (image != null) {
-            if (layer.outsideHole case final outside?) {
-              canvas.save();
-              canvas.clipPath(outside, doAntiAlias: false);
-              drawImage(image);
-              canvas.restore();
+            void plain() {
+              if (layer.outsideHole case final outside?) {
+                canvas.save();
+                canvas.clipPath(outside, doAntiAlias: false);
+                drawImage(image);
+                canvas.restore();
+              } else {
+                drawImage(image);
+              }
+            }
+
+            // The eraser's holes not baked in yet: the image was drawn as
+            // it was, so ink erased since showed until the bake (seconds
+            // on a heavy page, all at once). Where the eraser went, the
+            // image is drawn in a layer the size of that with the new holes
+            // cleared out, as highlighters already were; nothing redrawn.
+            final holesArea = _newHolesArea(
+              layer.newHoles,
+            )?.intersect(Offset.zero & page.size);
+            if (holesArea == null || holesArea.isEmpty) {
+              plain();
             } else {
-              drawImage(image);
+              canvas.save();
+              canvas.clipRect(
+                holesArea,
+                clipOp: ui.ClipOp.difference,
+                doAntiAlias: false,
+              );
+              plain();
+              canvas.restore();
+              canvas.saveLayer(holesArea, Paint());
+              canvas.clipRect(holesArea, doAntiAlias: false);
+              plain();
+              _cutNewHoles(canvas, layer.newHoles);
+              canvas.restore();
             }
           }
           if (layer.hole case final hole? when layer.inHole.isNotEmpty) {
@@ -600,7 +633,10 @@ class CanvasPainter extends CustomPainter {
             canvas.clipPath(hole, doAntiAlias: false);
             // where strokes changed: only there (a big stroke's pieces
             // there, the eraser's holes there)
-            drawStrokes(layer.inHole, hole.getBounds());
+            LagRecorder.span(
+              'ink changes drawn live',
+              () => drawStrokes(layer.inHole, hole.getBounds()),
+            );
             canvas.restore();
           }
           drawStrokes(layer.over, null);
@@ -760,8 +796,17 @@ class CanvasPainter extends CustomPainter {
     final rows = max(1, (area.height / cell).ceil());
     // the top layer on each square, -1 for none
     final top = List.filled(columns * rows, -1);
+    // Pens always go over the highlighter on them, even one drawn later, so
+    // highlighting over writing doesn't wash it out: placed after everything,
+    // each over the top layer where it is (see below). They don't raise the
+    // layers for each other, so writing stays in as few layers as it can.
+    final pens = <Stroke>[];
     for (final stroke in ordered) {
       final highlighter = stroke.toolId == .highlighter;
+      if (isPen(stroke)) {
+        pens.add(stroke);
+        continue;
+      }
       final bounds = stroke.bounds.inflate(stroke.options.size / 2);
       if (!bounds.isFinite) {
         bands[0].add(stroke);
@@ -802,8 +847,55 @@ class CanvasPainter extends CustomPainter {
         }
       }
     }
+    // pens last, over whatever is on them; they don't raise the layers for
+    // each other, so writing stays in as few layers as it can
+    for (final stroke in pens) {
+      final bounds = stroke.bounds.inflate(stroke.options.size / 2);
+      var base = -1;
+      if (bounds.isFinite) {
+        final x0 = ((bounds.left - area.left) / cell).floor().clamp(
+          0,
+          columns - 1,
+        );
+        final y0 = ((bounds.top - area.top) / cell).floor().clamp(0, rows - 1);
+        final x1 = ((bounds.right - area.left) / cell).floor().clamp(
+          0,
+          columns - 1,
+        );
+        final y1 = ((bounds.bottom - area.top) / cell).floor().clamp(
+          0,
+          rows - 1,
+        );
+        for (int y = y0; y <= y1; y++) {
+          for (int x = x0; x <= x1; x++) {
+            base = max(base, top[y * columns + x]);
+          }
+        }
+      }
+      // over the top layer where it is, in an ink (even) band
+      final band = base < 0 ? 0 : (base.isEven ? base : base + 1);
+      while (bands.length <= band) {
+        bands.add([]);
+      }
+      bands[band].add(stroke);
+    }
+    // within a layer, in the order drawn: a filled shape drawn over writing
+    // still covers it
+    if (pens.isNotEmpty) {
+      final order = {for (final (i, stroke) in ordered.indexed) stroke: i};
+      for (final band in bands) {
+        band.sort((a, b) => order[a]!.compareTo(order[b]!));
+      }
+    }
     return bands;
   }
+
+  /// Pens, which highlighter never goes over ([inkBands]): the four pens,
+  /// not pencil, shapes or tape.
+  static bool isPen(Stroke stroke) => switch (stroke.toolId) {
+    .fountainPen || .ballpointPen || .calligraphyPen || .brushPen => true,
+    _ => false,
+  };
 
   /// Highlighter strokes, over the ink ([_paintInk]), in a layer of their
   /// own over what's on [canvas].
@@ -863,10 +955,12 @@ class CanvasPainter extends CustomPainter {
   /// As a circle for each hole, a phone's GPU took 18 to 54 ms a frame
   /// while erasing highlighter, more the longer it went on, and as much
   /// while zooming: every circle was cut into triangles on every frame.
-  static List<(Path, double)> _holePaths(Stroke stroke) {
+  static Iterable<(Path, double)> _holePaths(Stroke stroke, [Rect? area]) {
     final holes = stroke.holes;
     var cache = _holePathCache[stroke];
-    if (cache != null && identical(cache.holes, holes)) return cache.paths;
+    if (cache != null && identical(cache.holes, holes)) {
+      return area == null ? cache.paths : cache.over(area);
+    }
     // a cut adds holes at the end of a new list: only those are added on,
     // not the whole way worked out again on every move of the eraser
     if (cache == null ||
@@ -876,7 +970,7 @@ class CanvasPainter extends CustomPainter {
       cache = _holePathCache[stroke] = _HolePaths();
     }
     cache.extend(holes);
-    return cache.paths;
+    return area == null ? cache.paths : cache.over(area);
   }
 
   static final _holePathCache = Expando<_HolePaths>('highlighter holes');
@@ -1102,7 +1196,7 @@ class CanvasPainter extends CustomPainter {
       // Only [area] is drawn (a tile, or where the eraser has been).
       final there = only.intersect(bounds);
       if (there.isEmpty) return;
-      if (_clearsManySmallHoles(stroke)) {
+      if (_clearsManyHoles(stroke)) {
         // Lots of SMALL holes (erasing zoomed right in): clear the eraser's
         // way out of the ink as stroked lines in a layer over this area — the
         // GPU strokes a line cheaply however long it is. Clipping to a path of
@@ -1112,7 +1206,7 @@ class CanvasPainter extends CustomPainter {
         canvas.clipRect(there);
         canvas.saveLayer(there, Paint());
         draw();
-        for (final (path, radius) in _holePaths(stroke)) {
+        for (final (path, radius) in _holePaths(stroke, there)) {
           canvas.drawPath(path, _clearHole(radius));
         }
         canvas.restore();
@@ -1125,8 +1219,19 @@ class CanvasPainter extends CustomPainter {
       final kept = stroke.keptRegion(bounds);
       canvas.save();
       canvas.clipRect(there);
-      if (kept != null) canvas.clipPath(kept);
-      draw();
+      if (kept != null) {
+        canvas.clipPath(kept);
+        draw();
+      } else {
+        // the kept region couldn't be worked out: cleared in a layer, not
+        // drawn whole with no holes at all
+        canvas.saveLayer(there, Paint());
+        draw();
+        for (final (path, radius) in _holePaths(stroke, there)) {
+          canvas.drawPath(path, _clearHole(radius));
+        }
+        canvas.restore();
+      }
       canvas.restore();
       return;
     }
@@ -1165,8 +1270,18 @@ class CanvasPainter extends CustomPainter {
   /// Whether to clear [stroke]'s holes as stroked lines in a layer (many
   /// small holes, from erasing zoomed in) rather than clip to its kept region
   /// (a path of that many tiny ovals is slow to build and to clip by).
-  static bool _clearsManySmallHoles(Stroke stroke) =>
-      stroke.holes.length > 48 && stroke.holes.last.radius < 14;
+  ///
+  /// Any size now: big holes went to the kept region, a path difference
+  /// over every hole that grew more complex with each one. After erasing a
+  /// big area it cost 40-100 ms on every erase move and every tile of a zoom,
+  /// and ~0.8 s opening the note. Clearing in a layer over just the tile
+  /// costs the same however many holes there are.
+  /// Highlighters keep the kept region for big holes: they share one
+  /// see-through layer, and clearing each one in a layer of its own changed
+  /// how their overlaps look at a hole's edge.
+  static bool _clearsManyHoles(Stroke stroke) =>
+      stroke.holes.length > 48 &&
+      (stroke.toolId != .highlighter || stroke.holes.last.radius < 14);
 
   void _drawPencilStroke(Canvas canvas, Stroke stroke, Color color) =>
       paintGraphite(canvas, stroke, color, scale: _drawScale);
@@ -1311,7 +1426,32 @@ class CanvasPainter extends CustomPainter {
       ..isAntiAlias = false;
     for (final tile in draws) {
       if (tile.image case final image?) {
-        canvas.drawImageRect(image, tile.from, tile.to, paint);
+        // The eraser's holes since the tile was made: cleared out of it in
+        // a layer only where they are, as on the page's image ([_paintInk]),
+        // not its strokes drawn again on every move.
+        final holesArea = tile.newHoles.isEmpty
+            ? null
+            : _newHolesArea(tile.newHoles)?.intersect(tile.to);
+        if (holesArea == null || holesArea.isEmpty) {
+          canvas.drawImageRect(image, tile.from, tile.to, paint);
+        } else {
+          canvas.save();
+          canvas.clipRect(
+            holesArea,
+            clipOp: ui.ClipOp.difference,
+            doAntiAlias: false,
+          );
+          canvas.drawImageRect(image, tile.from, tile.to, paint);
+          canvas.restore();
+          canvas.saveLayer(holesArea, Paint());
+          canvas.clipRect(holesArea, doAntiAlias: false);
+          canvas.drawImageRect(image, tile.from, tile.to, paint);
+          LagRecorder.span(
+            'tile holes clear',
+            () => _cutNewHoles(canvas, tile.newHoles),
+          );
+          canvas.restore();
+        }
       }
       if (!tile.direct && tile.over.isEmpty) continue;
       canvas.save();
@@ -1892,8 +2032,30 @@ class CurrentStrokePainter extends CanvasPainter {
     for (final stroke in page.replayPartial) {
       _drawCurrentStroke(canvas, stroke);
     }
-    _drawCurrentStroke(canvas, _liveStroke);
+    final live = _liveStroke;
+    _drawCurrentStroke(canvas, live);
+    // pens go over the highlighter on them ([CanvasPainter.inkBands]); while a
+    // highlighter is being drawn, draw those pens over it too, so the writing
+    // under it doesn't go pale and then dark again the moment the pen lifts
+    if (live != null && live.toolId == .highlighter) _pensOver(canvas, live);
     _drawEraserRing(canvas);
+  }
+
+  /// The pens under the highlighter being drawn, drawn again over it (see
+  /// [_paintCurrent]).
+  void _pensOver(Canvas canvas, Stroke highlighter) {
+    final reach = highlighter.bounds.inflate(highlighter.options.size);
+    final pens = [
+      for (final stroke in page.strokes)
+        if (CanvasPainter.isPen(stroke) &&
+            stroke.layer == highlighter.layer &&
+            _isShown(stroke) &&
+            stroke.bounds.overlaps(reach))
+          stroke,
+    ];
+    if (pens.isEmpty) return;
+    CanvasPainter._drawScale = pixelScale ?? 1000;
+    _drawNonHighlighterStrokes(canvas, pens, live: true);
   }
 
   /// A round marker showing what the eraser covers, the same size on screen
@@ -2000,25 +2162,62 @@ class _HolePaths {
 
   final int start;
   var holes = const <({Offset center, double radius})>[];
-  final _byRadius = <double, Path>{};
+
+  /// The eraser's way as lines, one path per size of hole and square of
+  /// the page ([_cell] across): a tile clears only the paths over it. One
+  /// path per size over the whole page made every tile stroke every hole,
+  /// 40-60 ms of GPU a frame once a big area had been erased.
+  final _byCell = <(double, int, int), (Path, Rect)>{};
   List<(Path, double)> paths = const [];
+
+  static const _cell = 256.0;
 
   /// Around all the holes in [paths], or null if none.
   Rect? bounds;
 
+  /// The paths over [area].
+  Iterable<(Path, double)> over(Rect area) sync* {
+    for (final MapEntry(key: (radius, _, _), value: (path, rect))
+        in _byCell.entries) {
+      if (rect.overlaps(area)) yield (path, radius);
+    }
+  }
+
   /// Adds on the holes past those already in.
   void extend(List<({Offset center, double radius})> all) {
     var last = holes.length > start ? holes.last : null;
+    (double, int, int)? lastKey;
     for (final h in all.skip(max(start, holes.length))) {
       final r = Rect.fromCircle(center: h.center, radius: h.radius + 2);
       bounds = bounds?.expandToInclude(r) ?? r;
-      final path = _byRadius.putIfAbsent(h.radius, Path.new);
+      final key = (
+        h.radius,
+        (h.center.dx / _cell).floor(),
+        (h.center.dy / _cell).floor(),
+      );
+      final (path, rect) = _byCell[key] ?? (Path(), r);
       final joins =
           last != null &&
           last.radius == h.radius &&
           (h.center - last.center).distance <= h.radius * 1.5;
-      if (joins) {
+      _byCell[key] = (
+        path,
+        joins
+            ? rect
+                  .expandToInclude(r)
+                  .expandToInclude(
+                    Rect.fromCircle(center: last.center, radius: h.radius + 2),
+                  )
+            : rect.expandToInclude(r),
+      );
+      if (joins && key == lastKey) {
         path.lineTo(h.center.dx, h.center.dy);
+      } else if (joins) {
+        // into another square: the line from the last hole starts again
+        // here, so the eraser's way stays one smooth line across squares
+        path
+          ..moveTo(last.center.dx, last.center.dy)
+          ..lineTo(h.center.dx, h.center.dy);
       } else {
         // a hole on its own: a dot, from a line too short to see
         path
@@ -2026,9 +2225,10 @@ class _HolePaths {
           ..lineTo(h.center.dx + 0.01, h.center.dy);
       }
       last = h;
+      lastKey = key;
     }
     holes = all;
-    paths = [for (final e in _byRadius.entries) (e.value, e.key)];
+    paths = [for (final e in _byCell.entries) (e.value.$1, e.key.$1)];
   }
 }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/material.dart';
 
 /// Shows [child] as a still picture while another route (a dialog, a
@@ -26,6 +27,7 @@ class _CoveredSnapshotState extends State<CoveredSnapshot> {
   final _controller = SnapshotController();
   ColorScheme? _scheme;
   Timer? _live;
+  var _still = false;
 
   @override
   void initState() {
@@ -59,13 +61,52 @@ class _CoveredSnapshotState extends State<CoveredSnapshot> {
     _update();
   }
 
+  /// The route this sits in: a route pushed over it (a dialog, a popover)
+  /// moves its secondary animation. Followed directly: the route's
+  /// "is current" didn't reach this for dialogs, so the home was drawn
+  /// live under every one of them.
+  Animation<double>? _cover;
+
+  void _follow() {
+    final cover = ModalRoute.of(context)?.secondaryAnimation;
+    if (cover == _cover) return;
+    _cover?.removeStatusListener(_onCover);
+    _cover = cover?..addStatusListener(_onCover);
+  }
+
+  void _onCover(AnimationStatus _) {
+    if (mounted) _update();
+  }
+
   void _update() {
-    _controller.allowSnapshotting =
-        _live == null && !(ModalRoute.isCurrentOf(context) ?? true);
+    _follow();
+    final cover = _cover;
+    // covered from the moment something starts over it until that has
+    // fully gone again: still through the closing animation as well
+    final covered = cover == null
+        ? !(ModalRoute.isCurrentOf(context) ?? true)
+        : cover.status != AnimationStatus.dismissed;
+    _still = _live == null && covered;
+    if (LagRecorder.enabled) {
+      LagRecorder.note('covered snapshot', {
+        'still': _still,
+        'cover': '${cover?.status}',
+      });
+    }
+    if (!_still) {
+      _controller.allowSnapshotting = false;
+      return;
+    }
+    // a frame later: the frame a dialog opens on already builds and draws
+    // it, taking the picture then as well made that frame stutter
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _still) _controller.allowSnapshotting = true;
+    });
   }
 
   @override
   void dispose() {
+    _cover?.removeStatusListener(_onCover);
     _live?.cancel();
     widget.refresh?.removeListener(_controller.clear);
     _controller.dispose();

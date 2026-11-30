@@ -141,6 +141,28 @@ void main() {
     await shot(tester, 'M_Portrait', size: tabletPortrait);
   });
 
+  // phones in portrait: the header's search icon, the filters scrolling
+  // under the title, folders in a row, two covers a row, an icon dock
+  testWidgets('desk, phone 360', (tester) async {
+    desk(manyFolders: true);
+    await shot(tester, 'home_phone_360', size: const Size(360, 800));
+    expect(find.text('See all'), findsOneWidget);
+  });
+
+  testWidgets('desk, phone 412', (tester) async {
+    desk();
+    await shot(tester, 'home_phone_412', size: const Size(412, 915));
+    expect(find.text('Physics — Class 12'), findsWidgets);
+  });
+
+  testWidgets('desk, phone, folders among the notebooks', (tester) async {
+    desk();
+    stows.homeSeparateFolders.value = false;
+    addTearDown(() => stows.homeSeparateFolders.value = true);
+    await shot(tester, 'home_phone_merged', size: const Size(360, 800));
+    expect(find.text('Notebooks and folders'), findsOneWidget);
+  });
+
   testWidgets('inside a folder', (tester) async {
     desk();
     await shot(tester, 'N15_FolderOpen', path: '/College');

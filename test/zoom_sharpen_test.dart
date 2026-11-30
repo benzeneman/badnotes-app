@@ -105,17 +105,13 @@ void main() {
       page.visibleArea.value = const Rect.fromLTWH(200, 250, 100, 70);
       await _pixels(page, cache, 1);
 
-      // the fingers start zooming: in to 2x. The ink on screen is drawn as
-      // it is, not the image made at 1x stretched (blurry) meanwhile.
+      // the fingers start zooming: in to 2x. While moving, the first frame
+      // shows the 1x image stretched (no strokes drawn as vectors on a
+      // frame); sharp tiles are made in the background meanwhile.
       InkCache.markMoving();
-      final first = await _pixels(page, cache, 2);
+      await _pixels(page, cache, 2);
       // every stroke drawn as it is
       final sharp = await _pixels(page, null, 2);
-      expect(
-        _differing(first, sharp),
-        lessThan(30),
-        reason: 'sharp from the first frame of the zoom',
-      );
       // tiles, made a little bigger than shown, smooth edges a little
       // differently, but nothing like a stretched image
       const blurry = 600;
@@ -205,14 +201,11 @@ void main() {
       expect(cache.canHold(page.size, zoom), isFalse);
       await _pixels(page, cache, 1);
 
+      // first frame of the pinch: stretched while moving, tiles made in
+      // the background
       InkCache.markMoving();
-      final first = await _pixels(page, cache, zoom);
+      await _pixels(page, cache, zoom);
       final sharp = await _pixels(page, null, zoom);
-      expect(
-        _differing(first, sharp),
-        lessThan(30),
-        reason: 'sharp from the first frame of the zoom',
-      );
       const blurry = 1000;
 
       await Future<void>.delayed(const Duration(milliseconds: 100));

@@ -143,10 +143,18 @@ class Editor extends StatefulWidget {
   /// Words to light up on the page a note opens at, from a search.
   static final searchOnOpen = <String, String>{};
 
+  /// The note that last finished loading (its path), for a tab switch to
+  /// keep the old note up until the new one is ready.
+  static final opened = ValueNotifier<String?>(null);
+
   /// Notes just closed and still being saved, by path: opening one again
   /// waits for it, or it was read as it was before (or empty) and its next
   /// save lost what was just written.
   static final closing = <String, Future<void>>{};
+
+  /// Notes opened again while [closing]: the closed editor's thumbnail is
+  /// drawn now rather than once the screen is quiet.
+  static final _reopened = <String>{};
 
   /// The notes open in an editor now, by path (twice for one open in two
   /// panes). Sync doesn't write a cloud version over one of these: the
@@ -335,18 +343,37 @@ class EditorState extends State<Editor> {
     currentTool = before;
   }
 
+  /// The header's tools have shown once since the note opened.
+  bool _headerToolsShown = false;
+
   @override
   void initState() {
     EditorSignals.covered.addListener(_onCovered);
     // the tools move between the header and a floating bar with its edge
     stows.floatingToolbarEdge.addListener(_toolbarMoved);
+    // dropped at the top, the floating bar's pen glides up into the header
+    FloatingToolbar.topIsHeader = _topIsHeader;
+    FloatingToolbar.headerCenter = _headerCenter;
     // the page as it was left, shown at once while the note opens
-    widget.initialPath.then((path) {
+    widget.initialPath.then((path) async {
       final picture = FileManager.getFile('$path.open.png');
-      if (mounted &&
-          coreInfo.readOnlyReason == .placeholder &&
-          !NoteLocks.isProtected(path) &&
-          picture.existsSync()) {
+      if (!mounted ||
+          coreInfo.readOnlyReason != .placeholder ||
+          NoteLocks.isProtected(path) ||
+          !picture.existsSync() ||
+          // the note opens where it was left only if that view is still
+          // remembered (this run of the app, the last few notes); else it
+          // opens elsewhere and the picture would jump to it
+          CanvasTransformCache.get(path) == null) {
+        return;
+      }
+      // decoded before it shows, not blank for its first frames; the
+      // picture from the last time it was left, not one cached before that
+      final image = FileImage(picture);
+      await image.evict();
+      if (!mounted) return;
+      await precacheImage(image, context);
+      if (mounted && coreInfo.readOnlyReason == .placeholder) {
         setState(() => _openingPicture = picture);
       }
     });
@@ -552,11 +579,22 @@ class EditorState extends State<Editor> {
     final loading = LagRecorder.span(
       'open note: start reading',
       () async {
-        if (Editor.waitForClosing) await Editor.closing[filePath]?.timeout(
-          const Duration(seconds: 10),
-          onTimeout: () {},
-        );
-        return EditorCoreInfo.loadFromFilePath(filePath);
+        final closing = Editor.waitForClosing
+            ? Editor.closing[filePath]
+            : null;
+        if (closing != null) {
+          Editor._reopened.add(filePath);
+          _waitedForClosing.start();
+          await closing.timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {},
+          );
+        }
+        _waitedForClosing.stop();
+        final reading = Stopwatch()..start();
+        final note = await EditorCoreInfo.loadFromFilePath(filePath);
+        _readMs = reading.elapsedMilliseconds;
+        return note;
       },
     );
     await _openAnimationDone();
@@ -603,11 +641,22 @@ class EditorState extends State<Editor> {
             ),
             query,
           );
+          _openSearch(query: query);
         });
       }
     }
+    // after this frame: the note is drawn by then
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Editor.opened.value = null;
+      Editor.opened.value = filePath;
+    });
     if (LagRecorder.enabled) {
       LagRecorder.note('note opened', {
+        // where the time went: the last save of this note finishing, and
+        // reading the file
+        'waited for save ms': _waitedForClosing.elapsedMilliseconds,
+        'read ms': _readMs,
+        ...coreInfo.loadTimings,
         'ms': opening.elapsedMilliseconds,
         'pages': coreInfo.pages.length,
         'strokes': coreInfo.pages.fold<int>(
@@ -1773,6 +1822,8 @@ class EditorState extends State<Editor> {
   /// there. A pen's stroke that had just started is dropped: it was only the
   /// hold.
   Future<void> _onCanvasLongPress(Offset globalPosition) async {
+    // presenting: a laser held still is pointing, never asking for a menu
+    if (currentTool is LaserPointer) return;
     if (_toolsHidden) {
       final end = await showAppleDialog<bool>(
         context: context,
@@ -2361,6 +2412,8 @@ class EditorState extends State<Editor> {
 
   void _onCanvasPointerDown(PointerDownEvent event) {
     if (currentTool is LaserPointer) LaserPointer.noteActivity();
+    // a hand coming down as the laser lifts is resting, not scrolling
+    PalmRejection.laserActive = currentTool is LaserPointer;
     _pointersDown++;
     if (_pointersDown >= 2) _hadMultiTouch = true;
     _tapDownAt = _pointersDown == 1 ? event.position : null;
@@ -3280,9 +3333,9 @@ class EditorState extends State<Editor> {
     }
     bool shouldSave = true;
     _drawHoldTimer?.cancel();
-    // what the toolbar and page list show, to only rebuild if it changes
+    // what the page list shows, to only rebuild if it changes (undo and
+    // redo listen to the history by themselves)
     final pageCount = coreInfo.pages.length;
-    final couldUndo = history.canUndo, couldRedo = history.canRedo;
     final tool = currentTool;
     void finish() {
       if (tool is Pen) {
@@ -3553,10 +3606,7 @@ class EditorState extends State<Editor> {
       // at the end of each stroke. The ink repaints by itself.
       finish();
       page.currentStrokeTick.value++;
-      if (coreInfo.pages.length != pageCount ||
-          history.canUndo != couldUndo ||
-          history.canRedo != couldRedo ||
-          currentTool != tool) {
+      if (coreInfo.pages.length != pageCount || currentTool != tool) {
         setState(() {});
       }
     } else {
@@ -5580,6 +5630,12 @@ class EditorState extends State<Editor> {
           ),
         ),
       );
+      if (!_headerToolsShown && (docked || _toolsInHeader(context))) {
+        // shown at once on opening; animated from the next change on
+        WidgetsBinding.instance.addPostFrameCallback(
+          (_) => _headerToolsShown = true,
+        );
+      }
       final controls = DecoratedBox(
         decoration: BoxDecoration(
           color: colors.surface,
@@ -5590,11 +5646,43 @@ class EditorState extends State<Editor> {
           builder: (context, _, _) => _toolbar(
             context,
             ToolbarPart.header,
-            title: docked
-                ? _dockedToolRow(context, bottom: false)
+            // the tools grow out of the pen that glided up to the
+            // header's middle, as if it opened there; and leave softly
+            title: KeyedSubtree(
+              key: _headerTitleKey,
+              child: AnimatedSwitcher(
+              // no grow-in when the note opens: only once the tools have
+              // shown does moving them in or out animate
+              duration: _headerToolsShown
+                  ? const Duration(milliseconds: 260)
+                  : Duration.zero,
+              reverseDuration: _headerToolsShown ? BnMotion.fast : Duration.zero,
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween(
+                    begin: child.key == const ValueKey('header tools')
+                        ? 0.3
+                        : 0.92,
+                    end: 1.0,
+                  ).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: docked
+                ? KeyedSubtree(
+                    key: const ValueKey('docked tools'),
+                    child: _dockedToolRow(context, bottom: false),
+                  )
                 : _toolsInHeader(context)
-                ? _headerTools(context)
+                ? KeyedSubtree(
+                    key: const ValueKey('header tools'),
+                    child: _headerTools(context),
+                  )
                 : ListenableBuilder(
+                    key: const ValueKey('page number'),
                     listenable: _transformationController,
                     builder: (context, _) => Text(
                       _isBoard
@@ -5604,6 +5692,8 @@ class EditorState extends State<Editor> {
                       style: BnType.caption.copyWith(color: colors.muted),
                     ),
                   ),
+              ),
+            ),
             centerTitle: true,
             undoPill: docked ? _undoRedo(context, floating: false) : null,
             timerChip: timers,
@@ -5688,33 +5778,21 @@ class EditorState extends State<Editor> {
   Widget _headerTools(BuildContext context) {
     final grip = Draggable<Object>(
       axis: null,
-      // a light stand-in while dragged: a second live toolbar would bind
-      // the shortcuts twice
-      feedback: Material(
-        color: Colors.transparent,
-        child: Opacity(
-          opacity: 0.9,
-          child: BnToolDock(
-            vertical: false,
-            children: [
-              const BnDragHandle(),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(
-                  'Tools',
-                  style: BnType.body.copyWith(
-                    color: BadNotesColors.of(context).text,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
+      // the round pen under the finger, as when the floating bar is moved
+      // (a "Tools" chip before); not a second live toolbar, which would
+      // bind the shortcuts twice
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Transform.translate(
+        offset: const Offset(-28, -28),
+        child: FloatingToolbar.pen(
+          context,
+          BnToolIcons.of(currentTool.toolId),
         ),
       ),
       childWhenDragging: const Opacity(opacity: 0.3, child: BnDragHandle()),
       onDragEnd: (details) {
         final size = MediaQuery.sizeOf(context);
+        // the pointer, where the pen's middle is
         final at = details.offset;
         final edge = at.dx < size.width * 0.25
             ? ToolbarEdge.left
@@ -5726,6 +5804,8 @@ class EditorState extends State<Editor> {
         // let go near the top: it stays in the header
         if (edge == null) return;
         HapticFeedback.selectionClick();
+        // the bar glides from here to its edge and opens up
+        FloatingToolbar.arriveAt = at;
         stows.floatingToolbarAlong.value = 0.5;
         stows.floatingToolbarEdge.value = edge.index;
       },
@@ -5758,6 +5838,26 @@ class EditorState extends State<Editor> {
       _headerHasTools(context) &&
       MediaQuery.sizeOf(context).width >= 1000 &&
       const {-1, 0}.contains(stows.floatingToolbarEdge.value);
+
+  /// Around the header's middle ("Page 1 of 2", or the tools).
+  final _headerTitleKey = GlobalKey();
+
+  /// The middle of the header's middle (global), for the floating bar's pen
+  /// to glide into ([FloatingToolbar.headerCenter]).
+  Offset? _headerCenter() {
+    final box = _headerTitleKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    return box.localToGlobal(box.size.center(Offset.zero));
+  }
+
+  /// Whether the tools would be in the header with the bar at the top,
+  /// for [FloatingToolbar.topIsHeader].
+  bool _topIsHeader() =>
+      mounted &&
+      !stows.toolbarDocked.value &&
+      _showsTools &&
+      _headerHasTools(context) &&
+      MediaQuery.sizeOf(context).width >= 1000;
 
   /// Whether the header (two rows, a tablet's) holds the docked tools.
   bool _headerHasTools(BuildContext context) =>
@@ -5797,31 +5897,34 @@ class EditorState extends State<Editor> {
   /// the docked tools.
   Widget _undoRedo(BuildContext context, {required bool floating}) {
     final colors = BadNotesColors.of(context);
-    return ValueListenableBuilder(
-      valueListenable: history.changes,
-      builder: (context, _, _) => Container(
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: floating ? colors.surface : colors.sunken,
-          borderRadius: BorderRadius.circular(floating ? 16 : 12),
-          boxShadow: floating ? BnShadows.floating : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            BnIconButton(
-              icon: BnIcons.undo,
-              tooltip: 'Undo',
-              color: colors.text2,
-              onPressed: history.canUndo ? undo : null,
-            ),
-            BnIconButton(
-              icon: BnIcons.redo,
-              tooltip: 'Redo',
-              color: colors.text2,
-              onPressed: history.canRedo ? redo : null,
-            ),
-          ],
+    // drawn again by itself as strokes come and go, not with the page
+    return RepaintBoundary(
+      child: ValueListenableBuilder(
+        valueListenable: history.changes,
+        builder: (context, _, _) => Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: floating ? colors.surface : colors.sunken,
+            borderRadius: BorderRadius.circular(floating ? 16 : 12),
+            boxShadow: floating ? BnShadows.floating : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              BnIconButton(
+                icon: BnIcons.undo,
+                tooltip: 'Undo',
+                color: colors.text2,
+                onPressed: history.canUndo ? undo : null,
+              ),
+              BnIconButton(
+                icon: BnIcons.redo,
+                tooltip: 'Redo',
+                color: colors.text2,
+                onPressed: history.canRedo ? redo : null,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -5831,7 +5934,9 @@ class EditorState extends State<Editor> {
   bool get _showsTools =>
       !_readingMode &&
       !_toolsHidden &&
-      !coreInfo.readOnly &&
+      // kept while a note loads (another tab), not gone and back; writing
+      // waits for it as before
+      (!coreInfo.readOnly || coreInfo.readOnlyReason == .placeholder) &&
       _textBox == null &&
       _placing == null &&
       _stickyColor == null;
@@ -5974,7 +6079,7 @@ class EditorState extends State<Editor> {
               delete: () => _deleteBoard(coreInfo.filePath),
             )
           : null,
-      openSearch: () => _scaffoldKey.currentState?.openEndDrawer(),
+      openSearch: _openSearch,
       toggleReadingMode: _toggleReadingMode,
       addPage: _isBoard
           ? (_) => const NewDocumentMenu().newWhiteboard(context)
@@ -6071,6 +6176,53 @@ class EditorState extends State<Editor> {
 
   Timer? _searchHighlightTimer;
 
+  /// The search being gone through with the bar over the page, if any.
+  final _search =
+      ValueNotifier<({String query, List<SearchHit> hits, int index})?>(null);
+
+  /// Opens the note's search, dropping from the top as home's does, with
+  /// the bar's search in it if there is one.
+  void _openSearch({String? query}) {
+    final now = _search.value;
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close search',
+      barrierColor: BadNotesColors.of(context).scrim,
+      transitionDuration: BnMotion.normal,
+      pageBuilder: (context, _, _) => BnAboveKeyboard(
+        child: NoteSearchPanel(
+          texts: _searchTexts,
+          pages: coreInfo.pages,
+          chooseLanguages: _chooseHandwritingLanguages,
+          initialQuery: query ?? now?.query ?? '',
+          hasPdf: coreInfo.pages.any(
+            (page) => [
+              ?page.backgroundImage,
+              ...page.images,
+            ].any((image) => image is PdfEditorImage),
+          ),
+          initialSelected: query == null ? now?.index ?? 0 : 0,
+          onPick: (hits, i, q) {
+            _search.value = (query: q, hits: hits, index: i);
+            _showSearchHit(hits[i], q);
+          },
+        ),
+      ),
+      transitionBuilder: (context, animation, _, child) =>
+          bnPopIn(context, animation, child, alignment: Alignment.topCenter),
+    );
+  }
+
+  void _stepSearch(int by) {
+    final s = _search.value;
+    if (s == null || s.hits.isEmpty) return;
+    // Dart's % never gives a negative: up from the first goes to the last
+    final i = (s.index + by) % s.hits.length;
+    _search.value = (query: s.query, hits: s.hits, index: i);
+    _showSearchHit(s.hits[i], s.query);
+  }
+
   /// Goes to a search result. In a pdf the words themselves light up. Typed text
   /// and handwriting don't know where their words are, so the page does.
   Future<void> _showSearchHit(SearchHit hit, String query) async {
@@ -6092,6 +6244,16 @@ class EditorState extends State<Editor> {
         ).getOrNull(hit.pageIndex)?.find(query) ?? const [],
       );
     }
+    // typed: the text boxes with the words in them
+    if (hit.source == 'Text') {
+      final q = query.trim().toLowerCase();
+      for (final image in page.images) {
+        if (image is SvgEditorImage &&
+            (image.note?.text.toLowerCase().contains(q) ?? false)) {
+          words.add(image.dstRect);
+        }
+      }
+    }
     if (hit.source == 'PDF') {
       final whole = Offset.zero & page.size;
       try {
@@ -6106,7 +6268,9 @@ class EditorState extends State<Editor> {
       }
     }
     if (!mounted) return;
-    page.searchHighlights = words.isEmpty ? [Offset.zero & page.size] : words;
+    // nowhere to point at (the page's own text): no wash over the whole page,
+    // going to the page is enough
+    page.searchHighlights = words;
     page.redrawStrokes();
     if (words.isNotEmpty) _scrollToSpot(hit.pageIndex, words.first.center.dy);
     _searchHighlightTimer?.cancel();
@@ -6698,22 +6862,9 @@ class EditorState extends State<Editor> {
   /// Each page's text: typed and pdf text at once, then again with
   /// handwriting recognized if the note changed since last time.
   Stream<List<OcrPage>> _searchTexts() async* {
+    // filled in as each page's PDF is read: what's found shows at once, a
+    // long PDF doesn't hold every result back until its last page
     final pdfTexts = <String>[];
-    for (final page in coreInfo.pages) {
-      final pdfs = [
-        ?page.backgroundImage,
-        ...page.images,
-      ].whereType<PdfEditorImage>();
-      final texts = <String>[];
-      for (final pdf in pdfs) {
-        try {
-          texts.add(await pdf.loadText());
-        } catch (e) {
-          log.warning('Could not read pdf text', e);
-        }
-      }
-      pdfTexts.add(texts.join(' '));
-    }
 
     List<OcrPage> all() {
       final handwriting = HandwritingOcr.readPages(coreInfo.filePath);
@@ -6721,15 +6872,57 @@ class EditorState extends State<Editor> {
         for (final (i, page) in coreInfo.pages.indexed)
           OcrPage(
             key: '',
-            lines: handwriting.getOrNull(i)?.lines ?? const [],
-            typed: page.quill.controller.document.toPlainText(),
+            // only what was read off the page as it is now: writing erased
+            // since then isn't found (and lit up where nothing is)
+            lines: switch (handwriting.getOrNull(i)) {
+              final read? when read.key == HandwritingOcr.keyOf(page) =>
+                read.lines,
+              _ => const [],
+            },
+            typed: HandwritingOcr.typedTextOf(page),
             pdf: pdfTexts.getOrNull(i) ?? '',
           ),
       ];
     }
 
     yield all();
+    final hasPdf = coreInfo.pages.any(
+      (page) => [
+        ?page.backgroundImage,
+        ...page.images,
+      ].any((image) => image is PdfEditorImage),
+    );
+    if (hasPdf) {
+      final shown = Stopwatch()..start();
+      for (final page in coreInfo.pages) {
+        final texts = <String>[];
+        for (final pdf in [
+          ?page.backgroundImage,
+          ...page.images,
+        ].whereType<PdfEditorImage>()) {
+          try {
+            // a page that never answers doesn't hold up the rest
+            texts.add(await pdf.loadText().timeout(const Duration(seconds: 4)));
+          } catch (e) {
+            log.warning('Could not read pdf text', e);
+          }
+        }
+        pdfTexts.add(texts.join(' '));
+        LagRecorder.note('search pdf page', {
+          'page': pdfTexts.length,
+          'chars': pdfTexts.last.length,
+        });
+        // the results grow a few times a second, not on every page
+        if (shown.elapsedMilliseconds > 300) {
+          shown.reset();
+          yield all();
+        }
+      }
+      yield all();
+    }
+    // changed since its writing was read: read the changed pages now
     if (_ocrDirty && !coreInfo.readOnly) {
+      _ocrTimer?.cancel();
       _ocrDirty = false;
       await HandwritingOcr.indexNote(coreInfo.filePath, coreInfo.pages);
       yield all();
@@ -7575,6 +7768,9 @@ class EditorState extends State<Editor> {
     final mainCanvas = Stack(
       key: _canvasStackKey,
       fit: StackFit.expand,
+      // the floating bar's pen glides up over the header into it; the
+      // canvas clips itself
+      clipBehavior: Clip.none,
       children: [
         Listener(
           onPointerDown: _onCanvasPointerDown,
@@ -7919,16 +8115,31 @@ class EditorState extends State<Editor> {
             ),
           ),
         ),
-        // opening: the page as it was left, until the note is read
-        if (_openingPicture case final picture?
-            when coreInfo.readOnlyReason == .placeholder)
+        // opening: the page as it was left, until the note is read, then
+        // faded out over the live pages
+        if (_openingPicture case final picture?)
           Positioned.fill(
             child: IgnorePointer(
-              child: Image.file(
-                picture,
-                fit: BoxFit.cover,
-                alignment: Alignment.topCenter,
-                gaplessPlayback: true,
+              child: AnimatedOpacity(
+                opacity: coreInfo.readOnlyReason == .placeholder ? 1 : 0,
+                duration: BnMotion.fast,
+                curve: BnMotion.curve,
+                onEnd: () {
+                  if (!mounted || coreInfo.readOnlyReason == .placeholder) {
+                    return;
+                  }
+                  setState(() => _openingPicture = null);
+                  unawaited(FileImage(picture).evict());
+                },
+                // one to one, where it was taken: stretched to cover a
+                // differently sized view (tabs, another layout) it showed the
+                // page bigger than the note opened, then jumped
+                child: Image.file(
+                  picture,
+                  fit: BoxFit.none,
+                  alignment: Alignment.topLeft,
+                  gaplessPlayback: true,
+                ),
               ),
             ),
           ),
@@ -8100,14 +8311,6 @@ class EditorState extends State<Editor> {
           child: Scaffold(
             key: _scaffoldKey,
             backgroundColor: EditorUi.of(context).desk,
-            // opens from its button: a swipe from the edge would stop the pen
-            endDrawerEnableOpenDragGesture: false,
-            endDrawer: NoteSearchPanel(
-              texts: _searchTexts,
-              pages: coreInfo.pages,
-              chooseLanguages: _chooseHandwritingLanguages,
-              showHit: _showSearchHit,
-            ),
             // The pages view takes the place of the note and its toolbar. The note
             // stays built underneath, only hidden, so it keeps its zoom and scroll
             // and isn't painted while the pages are.
@@ -8141,6 +8344,26 @@ class EditorState extends State<Editor> {
                     key: ValueKey('pages-panel-$_pagesAudio'),
                     child: _buildPagesPanel(context),
                   ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: MediaQuery.paddingOf(context).top + 64,
+                  child: ValueListenableBuilder(
+                    valueListenable: _search,
+                    builder: (context, s, _) => s == null
+                        ? const SizedBox.shrink()
+                        : Center(
+                            child: SearchPill(
+                              query: s.query,
+                              index: s.index,
+                              total: s.hits.length,
+                              onStep: _stepSearch,
+                              onList: _openSearch,
+                              onClose: () => _search.value = null,
+                            ),
+                          ),
+                  ),
+                ),
               ],
             ),
             floatingActionButton: _readingMode
@@ -8208,7 +8431,9 @@ class EditorState extends State<Editor> {
     LagRecorder.doing('leaving note', lasts: const Duration(seconds: 3));
     LagRecorder.note('leave pressed', {'saving': state.name});
     if (didPop) {
-      // left straight away: the note was saved
+      // left straight away: the note was saved. The pop has begun but
+      // nothing of it is drawn yet
+      _keepLeavePicture();
       _left = true;
       return;
     }
@@ -8244,6 +8469,7 @@ class EditorState extends State<Editor> {
       if (!mounted || _left || savingState.value != .saved) return;
       final route = ModalRoute.of(context);
       if (route != null && !route.isCurrent) return;
+      _keepLeavePicture();
       _left = true;
       final navigator = Navigator.of(context);
       if (navigator.canPop()) {
@@ -8813,10 +9039,34 @@ class EditorState extends State<Editor> {
     );
   }
 
-  /// Keeps a picture of the screen as the note is left, for next time: a
-  /// note opens with it showing at once instead of a blank page.
+  /// Leaving any other way than back (a tab, a restored version): the
+  /// picture is taken now.
   @override
   void deactivate() {
+    _keepLeavePicture();
+    super.deactivate();
+  }
+
+  var _leavePictureKept = false;
+
+  /// Moved in the tree, not left: a picture again when it is.
+  @override
+  void activate() {
+    super.activate();
+    _leavePictureKept = false;
+  }
+
+  final _waitedForClosing = Stopwatch();
+  var _readMs = 0;
+
+  /// Keeps a picture of the screen as the note is left, for next time: a
+  /// note opens with it showing at once instead of a blank page. Taken
+  /// before the pop starts (taking it, and reading it back from the GPU,
+  /// at the end of the pop's slide made its last frames stutter), and
+  /// written out once nobody is touching the screen.
+  void _keepLeavePicture() {
+    if (_leavePictureKept) return;
+    _leavePictureKept = true;
     // right after a stroke the GPU is still busy with it: no picture then
     // (leaving at that moment was when the app hung)
     final justDrew =
@@ -8826,8 +9076,14 @@ class EditorState extends State<Editor> {
     // nor while the app is going away: drawing then raced the screen's end
     final shown =
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-    if (!justDrew &&
-        shown &&
+    // no picture this time: the last one shows the note as it was before
+    // (erased ink came back for seconds on opening it), so it goes
+    final fresh = !justDrew && shown;
+    if (!fresh && coreInfo.filePath.isNotEmpty) {
+      final stale = FileManager.getFile('${coreInfo.filePath}.open.png');
+      unawaited(stale.exists().then((e) => e ? stale.delete() : null));
+    }
+    if (fresh &&
         coreInfo.readOnlyReason != .placeholder &&
         coreInfo.filePath.isNotEmpty &&
         !NoteLocks.isProtected(coreInfo.filePath) &&
@@ -8847,6 +9103,7 @@ class EditorState extends State<Editor> {
           LagRecorder.step('leave: picture taken');
           final file = FileManager.getFile('${coreInfo.filePath}.open.png');
           unawaited(() async {
+            await _untilQuiet();
             final png = await image.toByteData(format: ui.ImageByteFormat.png);
             image.dispose();
             if (png != null) {
@@ -8858,12 +9115,46 @@ class EditorState extends State<Editor> {
         log.fine('No picture kept for opening next time: $e');
       }
     }
-    super.deactivate();
+  }
+
+  /// Waits until nobody has touched the screen for [quiet], at most
+  /// [atMost] or until [hurry] says so: work left for later (a picture read
+  /// back, a thumbnail drawn) then doesn't stutter a scroll or a stroke.
+  static Future<void> _untilQuiet({
+    Duration quiet = const Duration(seconds: 2),
+    Duration atMost = const Duration(seconds: 10),
+    bool Function()? hurry,
+  }) async {
+    if (isThisATest) return;
+    final start = DateTime.now();
+    var last = start;
+    void touched(PointerEvent _) => last = DateTime.now();
+    GestureBinding.instance.pointerRouter.addGlobalRoute(touched);
+    try {
+      while (!(hurry?.call() ?? false)) {
+        final now = DateTime.now();
+        final wait = quiet - now.difference(last);
+        if (wait <= Duration.zero || now.difference(start) >= atMost) break;
+        // looks again often enough to hurry when asked
+        await Future<void>.delayed(
+          wait < const Duration(milliseconds: 250)
+              ? wait
+              : const Duration(milliseconds: 250),
+        );
+      }
+    } finally {
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(touched);
+    }
   }
 
   @override
   void dispose() {
     LagRecorder.step('editor dispose');
+    _search.dispose();
+    if (FloatingToolbar.topIsHeader == _topIsHeader) {
+      FloatingToolbar.topIsHeader = null;
+      FloatingToolbar.headerCenter = null;
+    }
     EditorSignals.covered.removeListener(_onCovered);
     NoteLocks.unlocked.removeListener(_checkLock);
     NoteLocks.book.removeListener(_checkLock);
@@ -8888,7 +9179,15 @@ class EditorState extends State<Editor> {
     if (!identical(coreInfo, EditorCoreInfo.placeholder)) {
       Editor.openNotes.remove(path);
     }
-    final closing = _cleanUpAsync();
+    final cleanUp = _cleanUpAsync();
+    // a reopen waits for the save only, not the thumbnail drawn after it
+    // (900 ms and a quiet moment later): that held a reopen up to 2 s
+    // (always completes: the clean-up completes it when it ends; no timer
+    // here, a test's editor is gone with its fake clock)
+    final closing = _lastSaveDone.future;
+    unawaited(cleanUp.whenComplete(() {
+      if (!_lastSaveDone.isCompleted) _lastSaveDone.complete();
+    }));
     if (path.isNotEmpty) {
       Editor.closing[path] = closing;
       closing.whenComplete(() {
@@ -8936,6 +9235,9 @@ class EditorState extends State<Editor> {
 
   /// What's left to do once the editor has gone: a rename still waiting
   /// is done now, then the last save, then the thumbnail.
+  /// Done once the last save on leaving is written.
+  final _lastSaveDone = Completer<void>();
+
   Future<void> _cleanUpAsync() async {
     // left while a text box was being typed again: it stays as it was
     if (_textBox case (:final pageIndex, :final image?, at: _, note: _)) {
@@ -8952,14 +9254,19 @@ class EditorState extends State<Editor> {
       }
       LagRecorder.step('leave: last save');
       await saveToFile(thumbnail: false);
+      if (!_lastSaveDone.isCompleted) _lastSaveDone.complete();
       LagRecorder.step('leave: saved');
       _announceQuietWrites();
       // autosaves leave the thumbnail for now (a test's editor is gone
       // with its fake clock before the thumbnail could be drawn). It's
-      // drawn once the home screen has come in: drawing it takes the main
-      // thread a quarter to half a second, and made that stutter.
+      // drawn once the home screen has come in and nobody is touching the
+      // screen (or at once when the note is opened again): drawing it takes
+      // the main thread a quarter to half a second, and made scrolling the
+      // home screen stutter.
       if (_editedThisSession && !coreInfo.readOnly && !isThisATest) {
+        final path = coreInfo.filePath;
         await Future<void>.delayed(const Duration(milliseconds: 900));
+        await _untilQuiet(hurry: () => Editor._reopened.contains(path));
         LagRecorder.step('leave: thumbnail');
         await _saveThumbnail();
         LagRecorder.step('leave: thumbnail done');
@@ -8970,6 +9277,7 @@ class EditorState extends State<Editor> {
         PdfCopies.noteChanged(coreInfo.filePath);
       }
     } finally {
+      Editor._reopened.remove(coreInfo.filePath);
       // closed before its note had loaded: the placeholder every editor
       // shares isn't this one's to dispose
       if (!identical(coreInfo, EditorCoreInfo.placeholder)) coreInfo.dispose();

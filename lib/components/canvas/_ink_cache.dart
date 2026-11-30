@@ -461,14 +461,16 @@ class InkCache {
   }
 }
 
-/// A tile to draw: [image]'s part [from] at [to] on the page, then [over]
-/// on top as they are; or, with no image ([direct]), the ink on [to] as it
-/// is. See [InkCache.tiles].
+/// A tile to draw: [image]'s part [from] at [to] on the page, with
+/// [newHoles] (the eraser's holes since it was made, see [InkLayer.newHoles])
+/// cleared out of it, then [over] on top as they are; or, with no image
+/// ([direct]), the ink on [to] as it is. See [InkCache.tiles].
 typedef TileDraw = ({
   ui.Image? image,
   Rect from,
   Rect to,
   List<Stroke> over,
+  List<(Stroke, int)> newHoles,
   bool direct,
 });
 
@@ -481,6 +483,14 @@ class _Tile {
   var strokes = const <Stroke>[];
   var versions = const <int>[];
   var making = false;
+
+  /// How the strokes looked when the image was started, see [grownHoles].
+  _Looks? looks;
+
+  /// When the image was last started, on [_clock], for remaking it at most
+  /// every [_Tiles._holesEvery] while erasing.
+  var startedAt = -1 << 40;
+  static final _clock = Stopwatch()..start();
 
   /// Used to keep the tiles last looked at, see [_Tiles._trim].
   var lastUsed = 0;
@@ -497,6 +507,60 @@ class _Tile {
       }
     }
     return true;
+  }
+
+  /// When the only change to the strokes on the image is holes the eraser
+  /// cut since it was started: each stroke with new holes and how many it
+  /// had on the image (as [_InkImage._grownHoles]). Null otherwise, or if a
+  /// stroke not cut (one the eraser left alone, a filter) is under a new
+  /// hole: the holes are cleared out of all the ink of the tile at once.
+  List<(Stroke, int)>? grownHoles(List<Stroke> on) {
+    final looks = this.looks;
+    if (image == null || looks == null || on.length != strokes.length) {
+      return null;
+    }
+    final grown = <(Stroke, int)>[];
+    final same = <Stroke>[];
+    for (int i = 0; i < on.length; i++) {
+      final stroke = on[i];
+      if (identical(stroke, strokes[i]) && stroke.version == versions[i]) {
+        same.add(stroke);
+        continue;
+      }
+      final look = looks.looks[i], holes = looks.holes[i], now = stroke.holes;
+      if (!identical(stroke.lineage, look.lineage) ||
+          stroke.length != look.points ||
+          stroke.options.size != look.size ||
+          stroke.color != look.color ||
+          stroke.flatEnds != look.flatEnds ||
+          now.length < holes.length ||
+          (holes.isNotEmpty && now[holes.length - 1] != holes.last)) {
+        return null;
+      }
+      if (now.length > holes.length) {
+        grown.add((stroke, holes.length));
+      } else {
+        same.add(stroke);
+      }
+    }
+    if (grown.isEmpty || same.isEmpty) return grown;
+    final cut = <({Offset center, double radius})>{
+      for (final (stroke, from) in grown) ...stroke.holes.skip(from),
+    };
+    for (final stroke in same) {
+      for (final hole in cut) {
+        // Already cut there (the eraser going back over a spot: [Stroke.addHole]
+        // leaves the hole out, so the stroke gets no new holes): clearing it
+        // takes nothing more of it. Counted as not cut, every move back over
+        // highlighters (which pile on each other) drew the tile's strokes
+        // again, their highlighter layer and all.
+        if (stroke.touchedBy(hole.center, hole.center, hole.radius) &&
+            !stroke.hasHoleCovering(hole.center, hole.radius)) {
+          return null;
+        }
+      }
+    }
+    return grown;
   }
 
   void dispose() {
@@ -524,12 +588,23 @@ class _Tiles {
   /// Tiles being made, across all pages: each is a little work for the GPU,
   /// and many at once held up frames.
   static var _making = 0;
+
+  /// Pages (and layers) whose tiles waited on another's being made: woken
+  /// when any tile is done. Only the page that made a tile was woken before,
+  /// so tiles on screen of another page, or another layer, waited for some
+  /// other repaint and stayed blurry (stretched) after a zoom stopped.
+  static final _waiting = <_Tiles>{};
   // Two: four at once (512 px of thick ink each) took the tablet's GPU 40 to
   // 77 ms right after a pinch, a hitch as the fingers lifted.
   static const _atOnce = 2;
 
   /// Tiles kept for a page, about a megabyte each.
   static const _kept = 40;
+
+  /// A tile only the eraser's holes changed is made again at most this
+  /// often (ms); its image with the new holes cleared out shows meanwhile.
+  static const _holesEvery = 150;
+  Timer? _wake;
 
   ({List<TileDraw> draws, Path covered, bool all}) paint(
     Size size,
@@ -591,6 +666,7 @@ class _Tiles {
             from: pixels,
             to: area,
             over: want.sublist(tile.strokes.length),
+            newHoles: const <(Stroke, int)>[],
             direct: false,
           ));
           covered.addRect(area);
@@ -599,8 +675,41 @@ class _Tiles {
           }
           continue;
         }
+        // Erased there (only holes cut since it was made): its image, with
+        // the new holes cleared out over it, and made again at most every
+        // [_holesEvery]. Drawn as it is instead, every move of the eraser
+        // drew the tile's strokes (and their highlighter layer) again: 36 to
+        // 79 ms a frame zoomed in on a tablet.
+        if (tile.grownHoles(want) case final grown?) {
+          draws.add((
+            image: tile.image!,
+            from: pixels,
+            to: area,
+            over: const <Stroke>[],
+            newHoles: grown,
+            direct: false,
+          ));
+          covered.addRect(area);
+          if (!tile.making) {
+            final wait =
+                _holesEvery - (_Tile._clock.elapsedMilliseconds - tile.startedAt);
+            if (wait <= 0) {
+              wanted.add(tile);
+            } else {
+              _wake ??= Timer(Duration(milliseconds: wait), () {
+                _wake = null;
+                if (!_disposed) ready.value++;
+              });
+            }
+          }
+          continue;
+        }
         if (!tile.making) wanted.add(tile);
-        if (tile.image != null) {
+        // While scrolling or zooming, not: tiles aren't made again then, and
+        // every changed tile on screen was drawn as vectors on every frame.
+        // A coarser tile showing the ink as it is, or the page's image (its
+        // changes baked in within ~100 ms), stretched, instead.
+        if (tile.image != null && !InkCache.moving.value) {
           // erased, moved or undone there: the ink there as it is, till it's
           // made again (a coarser tile would blur it for a moment)
           draws.add((
@@ -608,6 +717,7 @@ class _Tiles {
             from: pixels,
             to: area,
             over: const <Stroke>[],
+            newHoles: const <(Stroke, int)>[],
             direct: true,
           ));
           covered.addRect(area);
@@ -634,8 +744,6 @@ class _Tiles {
     // While zooming in, one at a time, for the zoom shown: made only once
     // the zoom stopped, the ink stayed blurry all through a pinch. Zooming
     // out, the finer tiles there are do.
-    // the same zoom as the last paint: only scrolling or panning
-    final panning = _lastScale == scale;
     if (_lastScale case final last? when last != scale) {
       _zoomingIn = scale > last;
     }
@@ -649,20 +757,49 @@ class _Tiles {
     // tile of a scribbled page took the GPU 100-270 ms, every frame of the
     // pinch waiting on it (zoom benchmark: zooming out all the way after
     // zooming in, 6 frames in 1.5 s).
-    final atOnce = InkCache.pinchZoom.value
+    // Moving at all, none: sliding at 230% made 14-25 tiles a second (the
+    // zoom read back a hair different on some frames, so it didn't count as
+    // panning), each 30-125 ms of GPU under the frames. Stretched images
+    // meanwhile; [moving] turns off 180 ms after the last move and repaints.
+    final atOnce = InkCache.pinchZoom.value || InkCache.moving.value
         ? 0
         : InkCache.zooming
         ? (zoomingIn ? 2 : 0)
-        : InkCache.moving.value && panning
-        ? 0
         // erasing changes tiles on every move: one at a time then, four
         // made again each move of the eraser held it up
         : InkCache.erasing.value
         ? 1
         : _atOnce;
     for (final tile in wanted) {
-      if (_making >= atOnce) break;
+      if (_making >= atOnce) {
+        // the GPU is busy with others' tiles: woken when one is done
+        if (atOnce > 0) _waiting.add(this);
+        break;
+      }
       _make(tile, scale, on(tile.area), draw);
+    }
+    // At rest with the screen's tiles all made: those a tile beyond it too,
+    // so a slide shows sharp ink straight away.
+    if (wanted.isEmpty && atOnce > 0 && !InkCache.zooming) {
+      final ring = visible.inflate(side).intersect(page);
+      for (int y = (ring.top / side).floor();
+          y <= ((ring.bottom - 1e-6) / side).floor() && _making < atOnce;
+          y++) {
+        for (int x = (ring.left / side).floor();
+            x <= ((ring.right - 1e-6) / side).floor() && _making < atOnce;
+            x++) {
+          final area = Rect.fromLTWH(x * side, y * side, side, side)
+              .intersect(page);
+          if (area.isEmpty) continue;
+          final tile = level.putIfAbsent((x, y), () => _Tile(area));
+          tile.lastUsed = _paints;
+          if (tile.image != null || tile.making) continue;
+          _make(tile, scale, [
+            for (final stroke in strokes)
+              if (InkCache.strokeArea(stroke).overlaps(area)) stroke,
+          ], draw);
+        }
+      }
     }
     _trim(scale);
     return (draws: draws, covered: covered, all: all);
@@ -711,6 +848,7 @@ class _Tiles {
         ),
         to: area,
         over: const <Stroke>[],
+        newHoles: const <(Stroke, int)>[],
         direct: false,
       );
     }
@@ -735,6 +873,9 @@ class _Tiles {
     final picture = recorder.endRecording();
     final kept = List.of(strokes);
     final versions = [for (final stroke in kept) stroke.version];
+    // taken now: the eraser goes on cutting while it's made
+    final looks = _InkImage._looksOf(kept);
+    tile.startedAt = _Tile._clock.elapsedMilliseconds;
     tile.making = true;
     _making++;
     InkCache.tilesMade++;
@@ -750,6 +891,7 @@ class _Tiles {
           tile.image = image;
           tile.strokes = kept;
           tile.versions = versions;
+          tile.looks = looks;
           ready.value++;
         })
         .catchError((Object e, StackTrace stack) {
@@ -759,8 +901,13 @@ class _Tiles {
           picture.dispose();
           tile.making = false;
           _making--;
-          // the next ones
+          // the next ones, here and on pages that waited
           if (!_disposed) ready.value++;
+          final waiting = List.of(_waiting);
+          _waiting.clear();
+          for (final tiles in waiting) {
+            if (!tiles._disposed && tiles != this) tiles.ready.value++;
+          }
         });
   }
 
@@ -791,6 +938,8 @@ class _Tiles {
 
   void dispose() {
     _disposed = true;
+    _waiting.remove(this);
+    _wake?.cancel();
     for (final level in _levels.values) {
       for (final tile in level.values) {
         tile.dispose();
@@ -1335,19 +1484,39 @@ class _InkImage {
   }
 
   void _scheduleBake(int loose) {
-    _bakeTimer?.cancel();
     if (loose == 0 && _dirty.isEmpty && _latest.length == _strokes.length) {
+      _bakeTimer?.cancel();
       return;
     }
     // Strokes changed in place (the precise eraser's holes, an undo) bake
     // soon, so a pinch right after isn't drawn from an image without them;
     // strokes only added on top wait longer, so writing doesn't bake every
     // few letters.
-    _bakeTimer = Timer(
-      Duration(milliseconds: loose >= _maxLoose || _dirty.isNotEmpty ? 90 : 450),
-      _bake,
-    );
+    final soon = loose >= _maxLoose || _dirty.isNotEmpty;
+    // A timer already running is kept, not put off again: this is called on
+    // every paint, and put off by each move of the eraser (or each frame of
+    // a scroll) the bake never came while it went on. The changed squares
+    // then piled up, and every piece of a scribble in them was drawn again
+    // as vectors on every frame: 17-40 ms of GPU a frame erasing a full
+    // page. Baked every ~90 ms instead, only the last few moves' squares are
+    // drawn live. Strokes added on top still put it off, once for each new
+    // stroke (not each paint), so writing doesn't bake every few letters.
+    final running = _bakeTimer?.isActive ?? false;
+    if (running && (_bakeSoon || (!soon && loose == _bakeLoose))) return;
+    _bakeTimer?.cancel();
+    _bakeSoon = soon;
+    _bakeLoose = loose;
+    _bakeTimer = Timer(Duration(milliseconds: soon ? 90 : 450), _bake);
   }
+
+  /// Whether [_bakeTimer] is the short one, see [_scheduleBake].
+  var _bakeSoon = false;
+  var _bakeLoose = 0;
+
+  /// Whether a bake is being made in the background: another is not started
+  /// meanwhile (from the same image, it would be thrown away as it landed);
+  /// the one landing paints, and the paint asks for the next.
+  var _baking = false;
 
   /// New holes go into the image while erasing too, a few times a second, so
   /// the ones cleared on screen stay few. The timer isn't put off by each
@@ -1361,21 +1530,37 @@ class _InkImage {
   void _bake() {
     final old = _image, key = _key, draw = _draw;
     if (old == null || key == null || draw == null) return;
+    if (_baking) {
+      // after the one being made lands
+      _bakeTimer = Timer(const Duration(milliseconds: 30), _bake);
+      return;
+    }
     final strokes = List.of(_latest);
     final grown = _grown, cutHoles = _holesCut;
     if (grown.isNotEmpty && cutHoles != null) {
       final generation = _generation;
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawImage(old, Offset.zero, Paint());
-      canvas.scale(key.$2);
-      cutHoles(canvas, grown);
-      final picture = recorder.endRecording();
+      Rect? area;
+      for (final (stroke, from) in grown) {
+        final holes = stroke.holes;
+        // from the hole before: the new ones' line starts there
+        for (int i = math.max(0, from - 1); i < holes.length; i++) {
+          final hole = Rect.fromCircle(
+            center: holes[i].center,
+            radius: holes[i].radius + 2,
+          );
+          area = area == null ? hole : area.expandToInclude(hole);
+        }
+      }
       final versions = [for (final stroke in strokes) stroke.version];
       final looks = _looksOf(strokes);
-      LagRecorder.addSpan('holes into the image (background)', 0);
-      picture
-          .toImage(old.width, old.height)
+      _baking = true;
+      _bakeArea(
+            old,
+            key.$2,
+            area ?? Rect.zero,
+            (canvas) => cutHoles(canvas, grown),
+            'holes into the image (background)',
+          )
           .then((image) {
             if (generation != _generation || !identical(old, _image)) {
               image.dispose();
@@ -1396,7 +1581,7 @@ class _InkImage {
               stack,
             );
           })
-          .whenComplete(picture.dispose);
+          .whenComplete(() => _baking = false);
       return;
     }
     final dirty = _dirty;
@@ -1413,33 +1598,33 @@ class _InkImage {
     final versions = [for (final stroke in strokes) stroke.version];
     final looks = _looksOf(strokes);
     final generation = _generation;
-    final ui.Picture picture;
+    final Rect area;
+    final void Function(Canvas canvas) paint;
     if (dirty.isEmpty) {
-      picture = _record(key, old, added, draw);
+      area = added
+          .map(_area)
+          .reduce((a, b) => a.expandToInclude(b));
+      paint = (canvas) => draw(canvas, added);
     } else {
-      final scale = key.$2;
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawImage(old, Offset.zero, Paint());
-      canvas.scale(scale);
       final cellsPath = _cellsPath(dirty);
-      canvas.clipPath(cellsPath, doAntiAlias: false);
-      canvas.drawColor(const Color(0x00000000), BlendMode.clear);
-      // only the pieces of big strokes where the changes are
-      InkCache.drawingArea = cellsPath.getBounds();
-      try {
-        draw(canvas, [
-          for (final stroke in strokes)
-            if (_touches(_area(stroke), dirty)) stroke,
-        ]);
-      } finally {
-        InkCache.drawingArea = null;
-      }
-      picture = recorder.endRecording();
+      area = cellsPath.getBounds();
+      paint = (canvas) {
+        canvas.clipPath(cellsPath, doAntiAlias: false);
+        canvas.drawColor(const Color(0x00000000), BlendMode.clear);
+        // only the pieces of big strokes where the changes are
+        InkCache.drawingArea = area;
+        try {
+          draw(canvas, [
+            for (final stroke in strokes)
+              if (_touches(_area(stroke), dirty)) stroke,
+          ]);
+        } finally {
+          InkCache.drawingArea = null;
+        }
+      };
     }
-    LagRecorder.addSpan('changes into the image (background)', 0);
-    picture
-        .toImage(old.width, old.height)
+    _baking = true;
+    _bakeArea(old, key.$2, area, paint, 'changes into the image (background)')
         .then((image) {
           if (generation != _generation || !identical(old, _image)) {
             image.dispose();
@@ -1460,7 +1645,76 @@ class _InkImage {
         .catchError((Object e, StackTrace stack) {
           InkCache.log.warning('Baking ink in the background failed', e, stack);
         })
-        .whenComplete(picture.dispose);
+        .whenComplete(() => _baking = false);
+  }
+
+  /// [old] with [paint] done over it, in [area] (of the page) only.
+  ///
+  /// The drawing goes into a small image of just [area] first, then that is
+  /// laid over a copy of [old]: drawn straight into a page-sized image, the
+  /// whole page's worth of (multisampled) pixels was worked on every bake,
+  /// ~90 ms apart while erasing, and frames waited on it: raster p95
+  /// 30-95 ms on a heavy page. Pixels line up with the whole-page drawing
+  /// (moved by whole pixels only), so there are no seams.
+  static Future<ui.Image> _bakeArea(
+    ui.Image old,
+    double scale,
+    Rect area,
+    void Function(Canvas canvas) paint,
+    String name,
+  ) async {
+    final left = (area.left * scale).floor().clamp(0, old.width);
+    final top = (area.top * scale).floor().clamp(0, old.height);
+    final right = (area.right * scale).ceil().clamp(left, old.width);
+    final bottom = (area.bottom * scale).ceil().clamp(top, old.height);
+    final width = right - left, height = bottom - top;
+    final src = Rect.fromLTWH(
+      left.toDouble(),
+      top.toDouble(),
+      width.toDouble(),
+      height.toDouble(),
+    );
+
+    // [paint] runs here, before any await: it may lean on what's set now
+    final ui.Picture patchPicture;
+    {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      canvas.drawImageRect(
+        old,
+        src,
+        Offset.zero & src.size,
+        Paint()..blendMode = BlendMode.src,
+      );
+      canvas.translate(-src.left, -src.top);
+      canvas.scale(scale);
+      paint(canvas);
+      patchPicture = recorder.endRecording();
+    }
+    if (width == 0 || height == 0) {
+      patchPicture.dispose();
+      return old.clone();
+    }
+
+    final stopwatch = Stopwatch()..start();
+    final ui.Image patch;
+    try {
+      patch = await patchPicture.toImage(width, height);
+    } finally {
+      patchPicture.dispose();
+    }
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder)
+      ..drawImage(old, Offset.zero, Paint())
+      ..drawImage(patch, src.topLeft, Paint()..blendMode = BlendMode.src);
+    final picture = recorder.endRecording();
+    try {
+      return await picture.toImage(old.width, old.height);
+    } finally {
+      picture.dispose();
+      patch.dispose();
+      LagRecorder.addSpan(name, stopwatch.elapsedMicroseconds);
+    }
   }
 
   /// Whether [strokes] starts with the strokes on the image, all unchanged.

@@ -67,6 +67,9 @@ class EditorCoreInfo {
   /// They stay in the note's file until then.
   var trash = <EditorPage>[];
 
+  /// Where opening the note spent its time, in ms (lag reports only).
+  var loadTimings = <String, int>{};
+
   String filePath;
 
   /// The file name without its parent directories.
@@ -420,6 +423,7 @@ class EditorCoreInfo {
       // the note's opening animation.
       if (alwaysUseIsolate || length > _isolateThreshold) {
         final documentsDirectory = FileManager.documentsDirectory;
+        final sent = Stopwatch()..start();
         coreInfo = await workerManager.execute(
           () async {
             // a worker isolate starts with nothing set up: the build's
@@ -429,14 +433,39 @@ class EditorCoreInfo {
               documentsDirectory: documentsDirectory,
               shouldWatchRootDirectory: false,
             );
+            final watch = Stopwatch()..start();
             StrokeOptionsExtension.setDefaults();
+            final setUp = watch.elapsedMilliseconds;
+            final note = isolate();
+            final parsed = watch.elapsedMilliseconds;
             // the outlines too: drawing the first page worked them out on
             // the main thread, 20-40 ms for a full page
-            return isolate()..prepareForDrawing();
+            note.prepareForDrawing();
+            note.loadTimings = {
+              'set up': setUp,
+              'parse': parsed - setUp,
+              'outlines': watch.elapsedMilliseconds - parsed,
+              'bytes': length,
+              'points': [
+                for (final page in note.pages)
+                  for (final stroke in page.strokes) stroke.points.length,
+              ].fold(0, (a, b) => a + b),
+              'holes': [
+                for (final page in note.pages)
+                  for (final stroke in page.strokes) stroke.holes.length,
+              ].fold(0, (a, b) => a + b),
+            };
+            return note;
           },
           // less important than [WorkPriority.immediately]
           priority: WorkPriority.veryHigh,
         );
+        // the rest: starting the worker, and the note copied back from it
+        coreInfo.loadTimings['worker and copy'] =
+            sent.elapsedMilliseconds -
+            (coreInfo.loadTimings['set up'] ?? 0) -
+            (coreInfo.loadTimings['parse'] ?? 0) -
+            (coreInfo.loadTimings['outlines'] ?? 0);
       } else {
         // if the file is small, just run it on the main thread
         coreInfo = isolate();

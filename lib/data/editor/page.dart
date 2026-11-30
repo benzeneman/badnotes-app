@@ -295,6 +295,9 @@ class EditorPage extends ChangeNotifier implements HasSize {
       )..layer = jsonInt(map['ly']) ?? 0;
       // An older eraser punched holes right across strokes; those become
       // separate pieces here, since tracing hundreds of holes froze opening.
+      // pieces saved with every hole of the stroke they were cut from
+      // shed the ones not over them (they shrink on the next save)
+      stroke.trimHolesToLine();
       result.addAll(stroke.withoutWideHoles());
     }
     return result;

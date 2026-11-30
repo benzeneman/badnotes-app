@@ -610,7 +610,7 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// Moves the pages back into view after a pinch, see [_settle].
   late final _settleAnimation = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 150),
+    duration: const Duration(milliseconds: 200),
   );
   var _settling = false;
 
@@ -619,6 +619,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// edges. Not while two fingers zoom: the page follows them then, and is
   /// moved into view smoothly when they lift ([_settle]).
   void onTransformChanged() {
+    // frames while the page moves are reported as scrolling
+    LagRecorder.doing('canvas scroll', lasts: const Duration(milliseconds: 300));
     InkCache.markMoving();
     final zoom = widget._transformationController.value.approxScale;
     if (zoom != _lastScale) {
@@ -650,9 +652,26 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       });
     }
 
-    final (adjustmentX, adjustmentY) = _intoView(
+    var (adjustmentX, adjustmentY) = _intoView(
       widget._transformationController.value,
     );
+    // Rubber band: a finger scrolling past a side edge (or, sideways pages,
+    // past the top or bottom of the row) moves the pages only 15% as far,
+    // and _settle springs them back when it lifts. Only across the pages:
+    // along them the pull past the first/last page (adds a page) has it.
+    // Two fingers too: in a notebook the pages are mostly moved with two
+    // fingers (one writes), and kept hard in view then the rubber band
+    // never showed on the tablet.
+    if (InteractiveCanvasViewer.fingersDown) {
+      if (CanvasGestureDetector.horizontal) {
+        adjustmentY += _rubberY = _rubber(_rubberY, -adjustmentY);
+      } else {
+        adjustmentX += _rubberX = _rubber(_rubberX, -adjustmentX);
+      }
+    } else {
+      _rubberX = _rubberY = 0;
+    }
+    InteractiveCanvasViewer.pulledPastEdge = _rubberX != 0 || _rubberY != 0;
     if (adjustmentX.abs() > 0.1 || adjustmentY.abs() > 0.1) {
       widget._transformationController.value.leftTranslateByDouble(
         adjustmentX,
@@ -661,6 +680,18 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
         1,
       );
     }
+  }
+
+  /// How far past the edge the pages are pulled now, see [onTransformChanged].
+  double _rubberX = 0, _rubberY = 0;
+
+  /// How far past the edge to leave the pages, when they were [shown] past it
+  /// and the finger has now pulled them [past] it: further out moves 15% of
+  /// the way, back in moves all of it.
+  static double _rubber(double shown, double past) {
+    if (past.sign != shown.sign) return past * 0.15;
+    if (past.abs() <= shown.abs()) return past;
+    return shown + (past - shown) * 0.15;
   }
 
   /// How far to move the pages, transformed by [transformation], so they're
@@ -724,8 +755,21 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       resetZoom();
       _settling = false;
     }
-    final (dx, dy) = _intoView(controller.value);
-    if (dx.abs() <= 0.5 && dy.abs() <= 0.5) return;
+    // a pinch stretched past the zoom limits (5%, see
+    // InteractiveCanvasViewer.overZoom) eases back to the limit around
+    // where the fingers zoomed
+    final minScale = zoomLockedValue ?? CanvasGestureDetector.kMinScale;
+    final maxScale = zoomLockedValue ?? CanvasGestureDetector.kMaxScale;
+    final zoomBack = clampDouble(scale, minScale, maxScale) / scale;
+    final focal =
+        InteractiveCanvasViewer.lastZoomFocalPoint ??
+        Offset(containerBounds.maxWidth / 2, containerBounds.maxHeight / 2);
+    final (dx, dy) = _intoView(
+      zoomBack == 1
+          ? controller.value
+          : _scaledAround(controller.value, zoomBack, focal),
+    );
+    if (dx.abs() <= 0.5 && dy.abs() <= 0.5 && zoomBack == 1) return;
     _settling = true;
     _settleAnimation
       ..stop()
@@ -741,7 +785,11 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       final t = Curves.easeOutCubic.transform(_settleAnimation.value);
       final part = t - done;
       done = t;
-      controller.value = controller.value.clone()
+      // this frame's share of the zoom back, around the same spot
+      final next = zoomBack == 1
+          ? controller.value.clone()
+          : _scaledAround(controller.value, pow(zoomBack, part).toDouble(), focal);
+      controller.value = next
         ..leftTranslateByDouble(dx * part, dy * part, 0, 1);
     }
 
@@ -759,6 +807,14 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
       if (mounted) onTransformChanged();
     });
   }
+
+  /// [matrix] zoomed by [by] around [focal] (on the screen).
+  static Matrix4 _scaledAround(Matrix4 matrix, double by, Offset focal) =>
+      (Matrix4.identity()
+            ..translateByDouble(focal.dx, focal.dy, 0, 1)
+            ..scaleByDouble(by, by, 1, 1)
+            ..translateByDouble(-focal.dx, -focal.dy, 0, 1))
+          .multiplied(matrix);
 
   /// How far to move content of size [content] at [position] so it stays in a
   /// viewport of size [viewport]: centered if it fits, otherwise no gaps at
@@ -894,6 +950,10 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// (painters, text editor, images) each frame is what made zoom lag.
   /// Cleared when the editor rebuilds and once a gesture ends.
   final _pageCache = <int, Widget>{};
+
+  /// Whether pages a screen away are built too, from the frame after the
+  /// pages first showed.
+  var _readAhead = false;
 
   /// Finger travel needed past the bottom before releasing adds a page.
   static const _pullThreshold = 180.0;
@@ -1066,8 +1126,9 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                       ? PanAxis.aligned
                       : PanAxis.free,
 
-                  // a flick glides further than Flutter's default
-                  interactionEndFrictionCoefficient: 0.1,
+                  // a short glide: like slowing to 88% each 60 Hz frame
+                  // (0.88^60 ~ 0.0005/s), most of it over in ~300 ms
+                  interactionEndFrictionCoefficient: 0.0005,
 
                   // room around the pages, or zoomed out below 100% they
                   // couldn't get smaller than the screen
@@ -1110,8 +1171,19 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
                         child: _pageCache[0] ??= widget.pageBuilder(context, 0),
                       );
                     }
+                    // the pages in view come first; those a screen away
+                    // a frame later, so opening doesn't build them all in
+                    // one frame
+                    if (!_readAhead && widget.pages.isNotEmpty) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (mounted && !_readAhead) {
+                          setState(() => _readAhead = true);
+                        }
+                      });
+                    }
                     return _PagesBuilder(
                       pages: widget.pages,
+                      readAhead: _readAhead,
                       pageBuilder: (context, i) =>
                           _pageCache[i] ??= widget.pageBuilder(context, i),
                       placeholderPageBuilder: widget.placeholderPageBuilder,
@@ -1249,6 +1321,7 @@ class _PagesBuilder extends StatelessWidget {
     required this.placeholderPageBuilder,
     required this.boundingBox,
     required this.containerWidth,
+    required this.readAhead,
   });
 
   final List<EditorPage> pages;
@@ -1259,6 +1332,9 @@ class _PagesBuilder extends StatelessWidget {
   /// The part of the note in view, in its own units.
   final Rect boundingBox;
   final double containerWidth;
+
+  /// Pages a screen away are built too, not only those in view.
+  final bool readAhead;
 
   @override
   Widget build(BuildContext context) {
@@ -1276,7 +1352,7 @@ class _PagesBuilder extends StatelessWidget {
       for (int first = 0; first < pages.length; first += 2) {
         final rowHeight = CanvasGestureDetector._rowHeight(pages, first, cell);
         final bottom = topOfPage + rowHeight;
-        final ahead = boundingBox.height;
+        final ahead = readAhead ? boundingBox.height : 0.0;
         final inView =
             boundingBox.bottom + ahead >= topOfPage &&
             boundingBox.top - ahead <= bottom;
@@ -1363,7 +1439,11 @@ class _PagesBuilder extends StatelessWidget {
       final isFocused = page.quill.focusNode.hasFocus;
       // Pages a screen away are built already, so a scroll doesn't have to
       // build and draw each page in the frame it comes into view.
-      final ahead = horizontal ? boundingBox.width : boundingBox.height;
+      final ahead = !readAhead
+          ? 0.0
+          : horizontal
+          ? boundingBox.width
+          : boundingBox.height;
       final isInViewport = horizontal
           ? boundingBox.right + ahead >= topOfPage &&
                 boundingBox.left - ahead <= bottomOfPage

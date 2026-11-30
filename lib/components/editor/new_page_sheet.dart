@@ -76,7 +76,8 @@ class PaperKind {
 
   static const essentials = [
     PaperKind('Plain', .none),
-    PaperKind('Dot grid', .dots),
+    // small dots close together, the default paper (owner, 2026-11-29)
+    PaperKind('Dot grid', .dots, 24),
     PaperKind('Graph', .grid),
     PaperKind('Tight lines', .lined, 30),
     PaperKind('Open lines', .lined, 55),

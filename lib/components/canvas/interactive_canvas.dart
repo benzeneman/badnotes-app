@@ -41,6 +41,15 @@ class InteractiveCanvasViewer extends StatefulWidget {
   /// drawing): nothing else may move the zoom meanwhile.
   static var fingersDown = false;
 
+  /// Whether a finger has the pages pulled past a side edge (rubber band,
+  /// see CanvasGestureDetector.onTransformChanged): released there, they
+  /// spring back instead of gliding on sideways.
+  static var pulledPastEdge = false;
+
+  /// How far past [minScale]/[maxScale] a pinch can stretch the zoom (5%
+  /// of the fingers' pull past it), as a factor; eased back when they lift.
+  static const overZoom = 1.1;
+
   /// Create an InteractiveCanvasViewer.
   new({
     super.key,
@@ -702,10 +711,12 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         _viewport.height / _boundaryRect.height,
       ),
     );
+    final slack = InteractiveCanvasViewer.pinching
+        ? InteractiveCanvasViewer.overZoom : 1.0;
     final double clampedTotalScale = clampDouble(
       totalScale,
-      widget.minScale,
-      widget.maxScale,
+      widget.minScale / slack,
+      widget.maxScale * slack,
     );
     final double clampedScale = clampedTotalScale / currentScale;
     return matrix.clone()
@@ -837,7 +848,16 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         // details.scale gives us the amount to change the scale as of the
         // start of this gesture, so calculate the amount to scale as of the
         // previous call to _onScaleUpdate.
-        final double desiredScale = _scaleStart! * details.scale;
+        var desiredScale = _scaleStart! * details.scale;
+        // past the zoom limits only 5% as far as the fingers: nearly hard,
+        // eased back when they lift (CanvasGestureDetector._settle)
+        if (desiredScale > widget.maxScale) {
+          desiredScale =
+              widget.maxScale + (desiredScale - widget.maxScale) * 0.05;
+        } else if (desiredScale < widget.minScale) {
+          desiredScale =
+              widget.minScale - (widget.minScale - desiredScale) * 0.05;
+        }
         final double scaleChange = desiredScale / scale;
         // Two fingers barely changing their distance are scrolling, not
         // zooming. They're the only way to scroll while drawing with a finger,
@@ -1007,7 +1027,14 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
           _currentAxis = null;
           return;
         }
-        if (details.velocity.pixelsPerSecond.distance < kMinFlingVelocity) {
+        // pulled past a side edge: no glide across, it springs back
+        var velocity = details.velocity.pixelsPerSecond;
+        if (InteractiveCanvasViewer.pulledPastEdge) {
+          velocity = widget.unboundedWidth
+              ? Offset(velocity.dx, 0)
+              : Offset(0, velocity.dy);
+        }
+        if (velocity.distance < kMinFlingVelocity) {
           _currentAxis = null;
           return;
         }
@@ -1019,15 +1046,15 @@ class _InteractiveCanvasViewerState extends State<InteractiveCanvasViewer>
         final FrictionSimulation frictionSimulationX = FrictionSimulation(
           widget.interactionEndFrictionCoefficient,
           translation.dx,
-          details.velocity.pixelsPerSecond.dx,
+          velocity.dx,
         );
         final FrictionSimulation frictionSimulationY = FrictionSimulation(
           widget.interactionEndFrictionCoefficient,
           translation.dy,
-          details.velocity.pixelsPerSecond.dy,
+          velocity.dy,
         );
         final double tFinal = _getFinalTime(
-          details.velocity.pixelsPerSecond.distance,
+          velocity.distance,
           widget.interactionEndFrictionCoefficient,
         );
         _animation = Tween<Offset>(

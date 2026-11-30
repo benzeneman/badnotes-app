@@ -94,6 +94,27 @@ class Stroke {
     _version++;
   }
 
+  /// Keeps only the holes that touch this stroke's line.
+  ///
+  /// The eraser cuts a stroke into pieces and each piece was handed every
+  /// hole of the whole stroke: a full-page scribble erased over became
+  /// ~460 pieces each carrying all its holes, so saving, opening (1.5-4 s),
+  /// drawing and erasing all grew with pieces x holes. A piece needs only
+  /// the holes over it.
+  void trimHolesToLine() {
+    if (_holes.isEmpty || points.isEmpty) return;
+    final area = bounds.inflate(options.size / 2 + 1);
+    bool touches(({Offset center, double radius}) h) {
+      final c = h.center;
+      final dx = c.dx - c.dx.clamp(area.left, area.right);
+      final dy = c.dy - c.dy.clamp(area.top, area.bottom);
+      return dx * dx + dy * dy <= h.radius * h.radius;
+    }
+
+    if (_holes.every(touches)) return;
+    holes = [for (final h in _holes) if (touches(h)) h];
+  }
+
   /// Ends cut square instead of round: the pieces a highlighter is left in
   /// when the standard eraser cuts through it. Round ends stuck out past the
   /// cut, and where rows of a fill overlapped there they showed as darker
@@ -164,16 +185,43 @@ class Stroke {
   /// A hole inside one already cut changes nothing, so it's left out:
   /// going over the same spot again and again piled up hundreds of them.
   void addHole(Offset center, double radius) {
-    for (final h in _holes) {
-      final apart = (h.center - center).distance;
-      if (apart + radius <= h.radius + 0.01) return;
-      // about the same hole again: going back over a spot added more and
-      // more, all of them drawn on every frame
-      if (h.radius >= radius * 0.95 && apart < radius * 0.25) return;
-    }
+    if (hasHoleCovering(center, radius)) return;
     _holes = [..._holes, (center: center, radius: radius)];
-    _version++;
+    // holes don't move the line: its boxes and widths stand. Worked out
+    // again after every hole, the eraser went through all the points of
+    // each stroke it cut on every move.
+    final was = _version++;
+    if (_boundsVersion == was) _boundsVersion = _version;
+    if (_pointBoundsVersion == was) _pointBoundsVersion = _version;
+    if (_widthsOf == was) _widthsOf = _version;
   }
+
+  /// Whether a hole of [radius] at [center] is already cut, as [addHole]
+  /// tells: inside one, or about the same one again (going back over a spot
+  /// added more and more, all of them drawn on every frame).
+  ///
+  /// Squared distances, newest first (where the eraser just was): a square
+  /// root for every hole, for every hole cut, made erasing a highlighter
+  /// rubbed over many times up to 19 ms a move.
+  bool hasHoleCovering(Offset center, double radius) {
+    final near = radius * 0.25, near2 = near * near;
+    for (int i = _holes.length - 1; i >= 0; i--) {
+      final h = _holes[i];
+      final dx = h.center.dx - center.dx, dy = h.center.dy - center.dy;
+      final d2 = dx * dx + dy * dy;
+      final inside = h.radius - radius + 0.01;
+      if (inside >= 0 && d2 <= inside * inside) return true;
+      if (h.radius >= radius * 0.95 && d2 < near2) return true;
+    }
+    return false;
+  }
+
+  /// A hole's outline around a circle of radius 1.
+  /// Just outside it, so the polygon's edges cover the whole circle.
+  static final _unitCircle = [
+    for (int i = 0; i < 16; i++)
+      Offset(cos(i * pi / 8), sin(i * pi / 8)) / cos(pi / 16),
+  ];
 
   Path? _kept;
   Rect? _keptArea;
@@ -199,10 +247,16 @@ class Stroke {
     if (_keptHoles < _holes.length) {
       final from = _keptHoles;
       final combined = LagRecorder.span('kept region around holes', () {
+        // each hole as a 16-sided polygon, not an oval: cutting hundreds
+        // of curved holes out at once (a note opened) took ~1 s; straight
+        // edges are many times quicker, and at a hole's size look round
         final cut = Path();
         for (int i = from; i < _holes.length; i++) {
           final h = _holes[i];
-          cut.addOval(Rect.fromCircle(center: h.center, radius: h.radius));
+          cut.addPolygon([
+            for (final u in _unitCircle)
+              Offset(h.center.dx + u.dx * h.radius, h.center.dy + u.dy * h.radius),
+          ], true);
         }
         try {
           return Path.combine(PathOperation.difference, _kept!, cut);
@@ -1146,6 +1200,7 @@ class Stroke {
     _tapeBorder = _tapeBorder?.shift(offset);
     _highQualityPath = _highQualityPath?.shift(offset);
     _inkVertices = null;
+    _piecePolygons = null;
     _tri = null;
     _cutFrom = null;
     _pencilGrain = null;
@@ -1310,6 +1365,16 @@ class Stroke {
         // drawn along their center line, which is quick
         break;
     }
+    // The triangles and a big stroke's outline pieces too: plain lists,
+    // sent over with the note. Left to the first paint, a heavy note's
+    // opening (and leaving it) froze the screen 60-140 ms working them out.
+    if (_asTriangles) _tri ??= _triangles();
+    if (_wantsAreaPieces) {
+      _piecePolygons = [
+        for (final (from, to) in _pieceRanges())
+          livePiece(from, to).highQualityPolygon,
+      ];
+    }
   }
 
   /// Forgets everything worked out from the points, after they changed.
@@ -1330,6 +1395,7 @@ class Stroke {
   void _forgetOutline() {
     _version++;
     _inkVertices = null;
+    _piecePolygons = null;
     _tri = null;
     _cutFrom = null;
     _lowQualityPolygon = null;
@@ -1817,22 +1883,7 @@ class Stroke {
   /// The ballpoint, fountain and brush pens: the calligraphy pen's chisel
   /// and the pencil's grains are their own shapes.
   ui.Vertices? get inkVertices {
-    if (!inkAsTriangles ||
-        !const {
-          ToolId.ballpointPen,
-          ToolId.fountainPen,
-          ToolId.brushPen,
-        }.contains(toolId) ||
-        _inkLine != .solid ||
-        points.isEmpty ||
-        // A fountain or brush pen's handwriting is drawn as its outline: the
-        // outline's round turns cancel out where they wind the other way,
-        // which triangles can't do, and its sharp turns came out as knobs
-        // (beads). Only a very long line (ten seconds or so), where drawing
-        // it again and again took the GPU a long time, is triangles.
-        (toolId != .ballpointPen && points.length < trianglesFrom)) {
-      return null;
-    }
+    if (!_asTriangles) return null;
     return _inkVertices ??= LagRecorder.span('triangles for a stroke', () {
       final reused = _tri == null ? _reusedTriangles() : null;
       if (reused != null) inkFromCut = true;
@@ -1848,6 +1899,23 @@ class Stroke {
       );
     });
   }
+
+  /// Whether [inkVertices] draws this stroke (not its outline).
+  bool get _asTriangles =>
+      !(!inkAsTriangles ||
+        !const {
+          ToolId.ballpointPen,
+          ToolId.fountainPen,
+          ToolId.brushPen,
+        }.contains(toolId) ||
+        _inkLine != .solid ||
+        points.isEmpty ||
+        // A fountain or brush pen's handwriting is drawn as its outline: the
+        // outline's round turns cancel out where they wind the other way,
+        // which triangles can't do, and its sharp turns came out as knobs
+        // (beads). Only a very long line (ten seconds or so), where drawing
+        // it again and again took the GPU a long time, is triangles.
+        (toolId != .ballpointPen && points.length < trianglesFrom));
 
   /// The triangles of [inkVertices], and for each step along the line where
   /// its triangles start in [_Triangles.buf] and which of [points] it's
@@ -2363,17 +2431,7 @@ class Stroke {
   /// was drawn whole into every tile, which made each slow to come and the
   /// page stayed blurry. A tile draws only the pieces on it.
   List<({Rect area, Path path})>? get areaPieces {
-    if (points.length < 240 ||
-        _inkLine != .solid ||
-        clips.isNotEmpty ||
-        !const {
-          ToolId.fountainPen,
-          ToolId.ballpointPen,
-          ToolId.brushPen,
-          ToolId.calligraphyPen,
-        }.contains(toolId)) {
-      return null;
-    }
+    if (!_wantsAreaPieces) return null;
     // Keyed on the points and look, not the version: the eraser's holes bump
     // the version but don't change the outline (they're clipped out of it
     // separately), and rebuilding every piece's outline on every move of the
@@ -2390,21 +2448,49 @@ class Stroke {
     );
     if (_areaPiecesOf == key) return _areaPieces;
     return LagRecorder.span('outline pieces for a stroke', () {
-      const piece = 120, overlap = 6;
+      // worked out on the loading isolate ([prepareForDrawing]), if so
+      final polygons = _piecePolygons;
+      _piecePolygons = null;
+      final ranges = _pieceRanges();
       final pieces = <({Rect area, Path path})>[];
-      for (var at = 0; at < points.length - overlap; at += piece) {
-        final to = min(at + piece, points.length);
-        final path = livePiece(
-          max(at - overlap, 0),
-          points.length - to < overlap * 2 ? points.length : to,
-        ).highQualityPath;
+      for (final (i, (from, to)) in ranges.indexed) {
+        final path = polygons != null && polygons.length == ranges.length
+            ? getPath(polygons[i])
+            : livePiece(from, to).highQualityPath;
         pieces.add((area: path.getBounds(), path: path));
-        if (points.length - to < overlap * 2) break;
       }
       _areaPiecesOf = key;
       return _areaPieces = pieces;
     });
   }
+
+  bool get _wantsAreaPieces =>
+      points.length >= 240 &&
+      _inkLine == .solid &&
+      clips.isEmpty &&
+      const {
+        ToolId.fountainPen,
+        ToolId.ballpointPen,
+        ToolId.brushPen,
+        ToolId.calligraphyPen,
+      }.contains(toolId);
+
+  /// The points each of [areaPieces] is drawn from.
+  List<(int, int)> _pieceRanges() {
+    const piece = 120, overlap = 6;
+    final ranges = <(int, int)>[];
+    for (var at = 0; at < points.length - overlap; at += piece) {
+      final to = min(at + piece, points.length);
+      final last = points.length - to < overlap * 2;
+      ranges.add((max(at - overlap, 0), last ? points.length : to));
+      if (last) break;
+    }
+    return ranges;
+  }
+
+  /// [areaPieces]' outlines, worked out off the main thread as a note
+  /// loads; dropped once used or when the line changes.
+  List<List<Offset>>? _piecePolygons;
 
   Object? _areaPiecesOf;
   List<({Rect area, Path path})>? _areaPieces;
@@ -3215,7 +3301,8 @@ class Stroke {
             ..flatEnds = flatEnds
             ..drawOrder = drawOrder
             .._lineage = _lineage
-            ..points.addAll([for (final e in entries) e.point]);
+            ..points.addAll([for (final e in entries) e.point])
+            ..trimHolesToLine();
       // drawn as this stroke's line there, as a live piece is
       piece._openStart = opensStart;
       piece._openEnd = opensEnd;
@@ -3309,7 +3396,8 @@ class Stroke {
           ..flatEnds = flatEnds
           ..drawOrder = drawOrder
           .._lineage = _lineage
-          ..points.addAll(piece),
+          ..points.addAll(piece)
+          ..trimHolesToLine(),
     ];
   }
 

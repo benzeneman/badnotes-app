@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:badnotes/components/home/documents_grid.dart';
 import 'package:flutter/services.dart';
 import 'package:badnotes/data/pro/pro.dart';
 import 'package:badnotes/components/home/delete_note_button.dart';
@@ -88,7 +89,8 @@ class _PreviewCardState extends State<PreviewCard> {
   }
 
   /// When the note was last changed, as shown under its name.
-  var _editedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  /// Null until read, off the first frame.
+  DateTime? _editedAt;
 
   /// Reads what the card shows from disk. Done once and on changes: it was in
   /// build and didChangeDependencies, so every card read its files again on
@@ -96,7 +98,7 @@ class _PreviewCardState extends State<PreviewCard> {
   void _load() {
     cover = NotebookCovers.read(widget.filePath);
     _showName = NotebookCovers.showsName(widget.filePath);
-    _editedAt = FileManager.lastModified(widget.filePath + Editor.extension);
+    unawaited(_readEdited());
 
     final imageFile = FileManager.getFile(
       '${widget.filePath}${Editor.extension}.p',
@@ -125,15 +127,31 @@ class _PreviewCardState extends State<PreviewCard> {
       thumbnail.image = null;
     } else if (event.type == .write) {
       if (!mounted) return;
+      // read again, whichever listener heard of the change first
+      NotebookCovers.forget();
       setState(() {
         cover = NotebookCovers.read(widget.filePath);
         _showName = NotebookCovers.showsName(widget.filePath);
-        _editedAt = FileManager.lastModified(widget.filePath + Editor.extension);
       });
+      unawaited(_readEdited());
       thumbnail.refresh();
     } else {
       throw Exception('Unknown file operation type: ${event.type}');
     }
+  }
+
+  Future<void> _readEdited() async {
+    final path = widget.filePath;
+    if (isThisATest) {
+      // widget tests' fake clock never finishes real file reads
+      _editedAt = FileManager.lastModified(path + Editor.extension);
+      return;
+    }
+    final file = FileManager.getFile(path + Editor.extension);
+    final at = await file.exists()
+        ? await file.lastModified()
+        : DateTime(2023);
+    if (mounted && path == widget.filePath) setState(() => _editedAt = at);
   }
 
   void _toggleSelection() =>
@@ -292,12 +310,17 @@ class _PreviewCardState extends State<PreviewCard> {
           onLongPress: _onLongPress,
           onSecondaryTap: _showMenu,
           hoverColor: colors.rowHover,
+          // as big as the cover size chosen, as the grid's covers are
           child: SizedBox(
-            height: 64,
+            height: DocumentRowSize.current().rowHeight,
             child: Row(
               children: [
                 const SizedBox(width: 16),
-                SizedBox(width: 34, height: 44, child: _cover(context)),
+                SizedBox(
+                  width: DocumentRowSize.current().width,
+                  height: DocumentRowSize.current().height,
+                  child: _cover(context),
+                ),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -323,7 +346,9 @@ class _PreviewCardState extends State<PreviewCard> {
                       const SizedBox(height: 2),
                       Text(
                         widget.rowCaption ??
-                            'Edited ${homeMeta(_edited, withTime: true)}',
+                            (_editedAt == null
+                                ? ''
+                                : 'Edited ${homeMeta(_edited, withTime: true)}'),
                         maxLines: 1,
                         style: BnType.caption.copyWith(color: colors.muted),
                       ),
@@ -378,7 +403,7 @@ class _PreviewCardState extends State<PreviewCard> {
             ],
           ),
           Text(
-            homeMeta(_edited),
+            _editedAt == null ? '' : homeMeta(_edited),
             maxLines: 1,
             overflow: .ellipsis,
             style: BnType.caption.copyWith(color: colors.muted),
@@ -389,7 +414,7 @@ class _PreviewCardState extends State<PreviewCard> {
   }
 
   /// When the note was last changed.
-  DateTime get _edited => _editedAt;
+  DateTime get _edited => _editedAt ?? DateTime(2023);
 
   @override
   void dispose() {
@@ -441,22 +466,43 @@ class _ThumbnailState extends ChangeNotifier {
   ResizeImage? _resized;
 
   void markAsChanged() {
+    if (_disposed) return;
     ++updateCount;
     notifyListeners();
   }
 
-  /// The file changed: forget the old decoded picture.
-  void refresh() {
-    _resized?.evict();
-    _exists = _checkExists();
-    _keepsColors = _checkKeepsColors();
-    markAsChanged();
+  var _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
-  bool _checkKeepsColors() => switch (image) {
-    (final FileImage fileImage) => ThumbnailMarks.keepsColors(fileImage.file),
-    _ => false,
-  };
+  /// The file changed: forget the old decoded picture.
+  void refresh() {
+    final resized = _resized;
+    if (resized == null) return _recheck();
+    // The new picture decoded first, then swapped in: evicted and shown at
+    // once, the cover went blank for a frame (a flicker on coming home,
+    // as the thumbnail was written after leaving the note).
+    unawaited(resized.evict().then((_) {
+      if (_disposed) return;
+      final stream = resized.resolve(ImageConfiguration.empty);
+      late final ImageStreamListener listener;
+      listener = ImageStreamListener(
+        (_, _) {
+          stream.removeListener(listener);
+          if (!_disposed) _recheck();
+        },
+        onError: (_, _) {
+          stream.removeListener(listener);
+          if (!_disposed) _recheck();
+        },
+      );
+      stream.addListener(listener);
+    }));
+  }
 
   ImageProvider? get image => _image;
   ResizeImage? get resized => _resized;
@@ -465,9 +511,49 @@ class _ThumbnailState extends ChangeNotifier {
     _resized = image == null
         ? null
         : ResizeImage(image, width: _decodedWidth, allowUpscaling: false);
-    _exists = _checkExists();
-    _keepsColors = _checkKeepsColors();
+    _recheck();
+  }
+
+  /// Each thumbnail file's last check: whether it's there, and whether it
+  /// keeps its colors.
+  static final _known = <String, (bool, bool)>{};
+
+  /// Checks the picture's file off the UI thread: done for each card as it
+  /// scrolled in, the file checks made scrolling the covers stutter. The
+  /// last answer for the file shows meanwhile, so a card doesn't blink.
+  void _recheck() {
+    final image = _image;
+    if (image is! FileImage) {
+      _exists = image != null;
+      _keepsColors = false;
+      markAsChanged();
+      return;
+    }
+    final file = image.file;
+    // a file not seen yet is checked at once (a blank cover, then the
+    // picture, flickered); after that the last answer shows while it's
+    // checked again off the UI thread
+    final (exists, keeps) = _known[file.path] ??= () {
+      final there = file.existsSync();
+      return (there, there && ThumbnailMarks.keepsColors(file));
+    }();
+    _exists = exists;
+    _keepsColors = keeps;
     markAsChanged();
+    () async {
+      final exists = await file.exists();
+      final keeps = exists && await ThumbnailMarks.keepsColorsAsync(file);
+      _known[file.path] = (exists, keeps);
+      if (identical(_image, image) &&
+          (exists != _exists || keeps != _keepsColors) &&
+          !_disposed) {
+        _exists = exists;
+        _keepsColors = keeps;
+        // the same picture: not counted as a new one (that rekeys the Image
+        // and blanked the cover for a frame: a flicker on coming home)
+        notifyListeners();
+      }
+    }();
   }
 
   /// Looked up when the picture changes, not on every build.
@@ -477,12 +563,6 @@ class _ThumbnailState extends ChangeNotifier {
   /// Whether the note's first page keeps its paper color in dark mode.
   bool get keepsColors => _keepsColors;
   var _keepsColors = false;
-
-  bool _checkExists() => switch (image) {
-    (final FileImage fileImage) => fileImage.file.existsSync(),
-    null => false,
-    _ => true,
-  };
 }
 
 /// The long-press menu of a notebook (design N02).

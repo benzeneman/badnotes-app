@@ -15,18 +15,41 @@ import 'package:flutter/material.dart';
 /// a [CoverDesign.id]. No file = show the first page instead.
 /// Whether the notebook's name is written on it is in `<note>.covername`
 /// (`1` or `0`); no file = the design's own default ([CoverDesign.label]).
+///
+/// Both are kept in memory once read, so the desk doesn't read two files per
+/// card on every build; any file written (a cover set here, synced in or
+/// moved with its note) forgets them.
 abstract class NotebookCovers {
+  static final _covers = <String, CoverDesign?>{};
+  static final _names = <String, bool?>{};
+  static StreamSubscription<void>? _listening;
+
+  static void _listen() =>
+      _listening ??= FileManager.fileWriteStream.stream.listen((_) => forget());
+
+  /// Forgets what was read, so the files are read again.
+  static void forget() {
+    _covers.clear();
+    _names.clear();
+  }
+
   static CoverDesign? read(String notePath) {
+    _listen();
+    if (_covers.containsKey(notePath)) return _covers[notePath];
     final f = FileManager.getFile('$notePath.cover');
-    if (!f.existsSync()) return null;
-    return CoverDesign.fromId(f.readAsStringSync().trim());
+    return _covers[notePath] = f.existsSync()
+        ? CoverDesign.fromId(f.readAsStringSync().trim())
+        : null;
   }
 
   /// Whether the name goes on the cover; null for the design's default.
   static bool? showsName(String notePath) {
+    _listen();
+    if (_names.containsKey(notePath)) return _names[notePath];
     final f = FileManager.getFile('$notePath.covername');
-    if (!f.existsSync()) return null;
-    return f.readAsStringSync().trim() != '0';
+    return _names[notePath] = f.existsSync()
+        ? f.readAsStringSync().trim() != '0'
+        : null;
   }
 
   static Future<void> write(
@@ -47,6 +70,7 @@ abstract class NotebookCovers {
     } else {
       await name.writeAsString(showName ? '1' : '0');
     }
+    forget();
     // ignore: invalid_use_of_visible_for_testing_member
     FileManager.broadcastFileWrite(.write, notePath);
     // so the other devices get the cover too (a deleted file uploads as
@@ -85,6 +109,8 @@ class NotebookCover extends StatelessWidget {
     required this.design,
     required this.title,
     this.showTitle,
+    this.radius,
+    this.border,
   });
 
   final CoverDesign design;
@@ -93,8 +119,28 @@ class NotebookCover extends StatelessWidget {
   /// Whether [title] is written on the cover; null for the design's default.
   final bool? showTitle;
 
+  /// Rounded corners and a hairline baked into the still picture, so the
+  /// caller needs no clip: a clip per cover (a stencil pass on Impeller)
+  /// was redrawn on every frame of the cover library's scroll.
+  final BorderRadius? radius;
+  final Color? border;
+
   @override
   Widget build(BuildContext context) {
+    Widget art = CustomPaint(painter: _CoverPainter(design));
+    if (radius case final radius?) {
+      art = ClipRRect(borderRadius: radius, child: art);
+    }
+    if (border case final border?) {
+      art = DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          borderRadius: radius,
+          border: Border.all(color: border),
+        ),
+        child: art,
+      );
+    }
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -102,8 +148,8 @@ class NotebookCover extends StatelessWidget {
         // drawn afresh on every frame, the covers on the home screen made
         // opening the New menu and the new notebook dialog stutter.
         FrozenPicture(
-          cacheKey: ('cover', design.id),
-          child: CustomPaint(painter: _CoverPainter(design)),
+          cacheKey: ('cover', design.id, radius, border),
+          child: art,
         ),
         if ((showTitle ?? design.label) && title.isNotEmpty)
           LayoutBuilder(
@@ -330,16 +376,13 @@ class CoverTile extends StatelessWidget {
             children: [
               // No blurred shadow and no clip: blurred again for every tile
               // on every frame, they made the cover library lag. A hairline
-              // and a hard 1 px drop look much the same. The cover's art
-              // is a still picture (NotebookCover freezes it).
+              // and a hard 1 px drop look much the same. The rounding and
+              // hairline are baked into the cover's still picture, so a
+              // tile is one image and one unblurred drop.
               RepaintBoundary(
                 child: Container(
                   width: width,
                   height: width * 118 / 88,
-                  foregroundDecoration: BoxDecoration(
-                    borderRadius: _tileRadius,
-                    border: Border.all(color: const Color(0x14000000)),
-                  ),
                   decoration: BoxDecoration(
                     borderRadius: _tileRadius,
                     boxShadow: selected
@@ -354,14 +397,12 @@ class CoverTile extends StatelessWidget {
                             ),
                           ],
                   ),
-                  child: ClipRRect(
-                    borderRadius: _tileRadius,
-                    clipBehavior: Clip.hardEdge,
-                    child: NotebookCover(
-                      design: design,
-                      title: title,
-                      showTitle: showTitle,
-                    ),
+                  child: NotebookCover(
+                    design: design,
+                    title: title,
+                    showTitle: showTitle,
+                    radius: _tileRadius,
+                    border: const Color(0x14000000),
                   ),
                 ),
               ),
@@ -448,11 +489,9 @@ class _CoverLibraryState extends State<_CoverLibrary> {
       return;
     }
     if (!mounted) return;
-    Navigator.pop<CoverChoice>(context, (
-      design: _chosen,
-      showName: _showName,
-    ));
+    Navigator.pop<CoverChoice>(context, (design: _chosen, showName: _showName));
   }
+
   void _none() =>
       Navigator.pop<CoverChoice>(context, (design: null, showName: null));
 
@@ -482,24 +521,26 @@ class _CoverLibraryState extends State<_CoverLibrary> {
             ),
           ],
         ),
-        child: ClipRRect(
-          borderRadius: BnRadius.cover,
-          child: design == null
-              ? ColoredBox(
+        // no clip: the cover's still picture has its corners baked in
+        child: design == null
+            ? DecoratedBox(
+                decoration: BoxDecoration(
                   color: colors.surface,
-                  child: Center(
-                    child: Text(
-                      'First page',
-                      style: BnType.caption.copyWith(color: colors.muted),
-                    ),
-                  ),
-                )
-              : NotebookCover(
-                  design: design,
-                  title: widget.title,
-                  showTitle: _showName,
+                  borderRadius: BnRadius.cover,
                 ),
-        ),
+                child: Center(
+                  child: Text(
+                    'First page',
+                    style: BnType.caption.copyWith(color: colors.muted),
+                  ),
+                ),
+              )
+            : NotebookCover(
+                design: design,
+                title: widget.title,
+                showTitle: _showName,
+                radius: BnRadius.cover,
+              ),
       ),
     );
   }
@@ -543,86 +584,88 @@ class _CoverLibraryState extends State<_CoverLibrary> {
       child: BnPopover(
         padding: EdgeInsets.zero,
         shadow: BnShadows.panel,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(BnRadius.popover - 1),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(26, 22, 26, 0),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 6),
-                            child: Text(
-                              'Notebook cover',
-                              style: titleStyle.copyWith(fontSize: 18),
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: Align(
-                              alignment: Alignment.topRight,
-                              child: _filters(),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Expanded(
-                      child: _picker(
-                        const EdgeInsets.symmetric(horizontal: 26),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                width: 290,
-                color: colors.previewBg,
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
+        // no clip round the whole library (every tile drawn inside a
+        // stencil); only the preview pane needs its corners rounded
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(26, 22, 26, 0),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(child: Text('Preview', style: titleStyle)),
-                        BnIconButton(
-                          icon: BnIcons.close,
-                          size: 30,
-                          iconSize: 16,
-                          tooltip: 'Close',
-                          onPressed: () => Navigator.pop(context),
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Text(
+                            'Notebook cover',
+                            style: titleStyle.copyWith(fontSize: 18),
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: Align(
+                            alignment: Alignment.topRight,
+                            child: _filters(),
+                          ),
                         ),
                       ],
                     ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 26),
-                      child: Center(child: _preview(160)),
-                    ),
-                    _nameToggle(),
-                    const SizedBox(height: 8),
-                    BnButton(
-                      label: 'No cover (show first page)',
-                      expand: true,
-                      onPressed: _none,
-                    ),
-                    const Spacer(),
-                    BnButton.primary(
-                      label: 'Apply cover',
-                      expand: true,
-                      onPressed: _chosen == null ? null : _apply,
-                    ),
-                  ],
+                  ),
+                  Expanded(
+                    child: _picker(const EdgeInsets.symmetric(horizontal: 26)),
+                  ),
+                ],
+              ),
+            ),
+            Container(
+              width: 290,
+              decoration: BoxDecoration(
+                color: colors.previewBg,
+                borderRadius: const BorderRadius.horizontal(
+                  right: Radius.circular(BnRadius.popover - 1),
                 ),
               ),
-            ],
-          ),
+              padding: const EdgeInsets.all(22),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: Text('Preview', style: titleStyle)),
+                      BnIconButton(
+                        icon: BnIcons.close,
+                        size: 30,
+                        iconSize: 16,
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.pop(context),
+                      ),
+                    ],
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 26),
+                    child: Center(child: _preview(160)),
+                  ),
+                  _nameToggle(),
+                  const SizedBox(height: 8),
+                  BnButton(
+                    label: 'No cover (show first page)',
+                    expand: true,
+                    onPressed: _none,
+                  ),
+                  const Spacer(),
+                  BnButton.primary(
+                    label: 'Apply cover',
+                    expand: true,
+                    onPressed: _chosen == null ? null : _apply,
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

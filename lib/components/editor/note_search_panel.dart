@@ -2,13 +2,14 @@ import 'dart:math';
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:badnotes/components/canvas/_stroke.dart';
 import 'package:badnotes/components/editor/handwriting_ocr.dart';
 import 'package:badnotes/components/theming/apple_ui.dart';
 import 'package:badnotes/components/theming/badnotes_theme.dart';
 import 'package:badnotes/components/theming/badnotes_tokens.dart';
 import 'package:badnotes/components/ui/bn_controls.dart';
 import 'package:badnotes/data/editor/page.dart';
+import 'package:badnotes/components/ui/ui.dart';
+import 'package:badnotes/pages/home/search.dart' show PageChip, markedSpans;
 
 /// One place a search term was found.
 class const SearchHit({
@@ -30,7 +31,7 @@ class const SearchHit({
 /// maps a source (like "PDF") to its text. Line breaks count as spaces, so a
 /// phrase split over two lines of a pdf is still found.
 List<SearchHit> findInPages(List<Map<String, String>> pages, String query) {
-  const maxHits = 200, before = 30, after = 50;
+  const maxHits = 5000, before = 30, after = 50;
   final q = query.trim().replaceAll(RegExp(r'\s+'), ' ');
   final hits = <SearchHit>[];
   if (q.isEmpty) return hits;
@@ -101,15 +102,20 @@ SearchHit? _handwritingHit(int pageIndex, OcrLine line, String q) {
   return null;
 }
 
-/// Right-hand panel that searches the open note's typed text, handwriting and
-/// pdf text, and goes to its results.
+/// The open note's search, as home's: a card dropped from the top with the
+/// query, a chip per kind of text, and the results page by page. Picking
+/// one closes it and goes there ([onPick]); the editor then shows a small
+/// bar to step through the rest.
 class NoteSearchPanel extends StatefulWidget {
   const new({
     super.key,
     required this.texts,
     required this.pages,
-    required this.showHit,
+    required this.onPick,
     required this.chooseLanguages,
+    this.initialQuery = '',
+    this.hasPdf = false,
+    this.initialSelected = 0,
   });
 
   /// Each page's text. Can give newer text more than once.
@@ -118,12 +124,18 @@ class NoteSearchPanel extends StatefulWidget {
   /// The note's pages, to show handwriting results' ink.
   final List<EditorPage> pages;
 
-  /// Goes to a result, and marks [query] on its page where it can.
-  final void Function(SearchHit hit, String query) showHit;
+  /// A result picked: every result shown, which one, and the query.
+  final void Function(List<SearchHit> hits, int index, String query) onPick;
 
   /// Lets the user change the handwriting languages. Then the texts are read
   /// again.
   final Future<void> Function() chooseLanguages;
+
+  final String initialQuery;
+
+  /// The note has a PDF in it.
+  final bool hasPdf;
+  final int initialSelected;
 
   @override
   State<NoteSearchPanel> createState() => _NoteSearchPanelState();
@@ -131,24 +143,23 @@ class NoteSearchPanel extends StatefulWidget {
 
 class _NoteSearchPanelState extends State<NoteSearchPanel> {
   late var _texts = widget.texts();
-  var _query = '';
+  late var _query = widget.initialQuery;
+  late final _controller = TextEditingController(text: widget.initialQuery);
+  late var _selected = widget.initialSelected;
 
   /// The source shown, or null for all.
   String? _kind;
-  var _selected = 0;
 
   static const _chips = {
     'Handwriting': 'Handwriting',
     'Text': 'Typed',
-    'PDF': 'PDF',
+    'PDF': 'PDF text',
   };
 
-  void _go(List<SearchHit> hits, int i, {bool close = false}) {
-    // Dart's % never gives a negative: up from the first goes to the last
-    setState(() => _selected = i % hits.length);
-    // on a phone the panel covers the page
-    if (close && MediaQuery.sizeOf(context).width < 700) Navigator.pop(context);
-    widget.showHit(hits[_selected], _query);
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   Future<void> _chooseLanguages() async {
@@ -159,361 +170,378 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
   @override
   Widget build(BuildContext context) {
     final colors = BadNotesColors.of(context);
-    return Drawer(
-      width: 340,
-      backgroundColor: colors.surface,
-      child: SafeArea(
-        child: StreamBuilder(
-          stream: _texts,
-          builder: (context, snapshot) {
-            final all = searchNote(snapshot.data ?? const [], _query);
-            final counts = <String, int>{};
-            for (final hit in all) {
-              counts[hit.source] = (counts[hit.source] ?? 0) + 1;
-            }
-            final hits = [
-              for (final hit in all)
-                if (_kind == null || hit.source == _kind) hit,
-            ];
-            final selected = min(_selected, max(hits.length - 1, 0));
-            final pageCount = {for (final hit in hits) hit.pageIndex}.length;
-            final loading = snapshot.connectionState != ConnectionState.done;
-            return Column(
-              crossAxisAlignment: .stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 4, 8),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: CupertinoSearchTextField(
-                          autofocus: true,
-                          placeholder: 'Search this note and its PDF',
-                          onChanged: (query) => setState(() {
-                            _query = query;
-                            _kind = null;
-                            _selected = 0;
-                          }),
-                        ),
-                      ),
-                      Builder(
-                        builder: (context) => IconButton(
-                          tooltip: 'More',
-                          icon: const Icon(Icons.more_horiz),
-                          onPressed: () => showAppleMenu(
-                            context,
-                            anchor: rectOf(context),
-                            entries: [
-                              AppleMenuItem(
-                                'Handwriting languages',
-                                icon: Icons.translate,
-                                onTap: _chooseLanguages,
+    final size = MediaQuery.sizeOf(context);
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          12,
+          MediaQuery.paddingOf(context).top + 64,
+          12,
+          16,
+        ),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: 720,
+            maxHeight: size.height - 100,
+          ),
+          child: BnPopover(
+            padding: EdgeInsets.zero,
+            child: StreamBuilder(
+              stream: _texts,
+              builder: (context, snapshot) {
+                final all = searchNote(snapshot.data ?? const [], _query);
+                final counts = <String, int>{};
+                for (final hit in all) {
+                  counts[hit.source] = (counts[hit.source] ?? 0) + 1;
+                }
+                final hits = [
+                  for (final hit in all)
+                    if (_kind == null || hit.source == _kind) hit,
+                ];
+                // page by page: where each page's hits start, and how many
+                final groups = <(int, int)>[];
+                for (final (i, hit) in hits.indexed) {
+                  if (i == 0 || hits[i - 1].pageIndex != hit.pageIndex) {
+                    groups.add((i, 1));
+                  } else {
+                    groups.last = (groups.last.$1, groups.last.$2 + 1);
+                  }
+                }
+                final loading =
+                    snapshot.connectionState != ConnectionState.done;
+                // read to the end and not a word: a scan, only pictures
+                final pdfEmpty =
+                    !loading &&
+                    widget.hasPdf &&
+                    (snapshot.data ?? const []).every((p) => p.pdf.isEmpty);
+                final q = _query.trim().toLowerCase();
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: .stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 10, 8, 10),
+                      child: Row(
+                        children: [
+                          Icon(BnIcons.search, size: 20, color: colors.text),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: _controller,
+                              autofocus: true,
+                              onChanged: (query) => setState(() {
+                                _query = query;
+                                _kind = null;
+                                _selected = 0;
+                              }),
+                              style: BnType.body.copyWith(
+                                color: colors.text,
+                                fontSize: 18,
                               ),
-                            ],
+                              decoration: InputDecoration(
+                                filled: false,
+                                isCollapsed: true,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                hintText: 'Search this note and its PDF',
+                                hintStyle: BnType.body.copyWith(
+                                  color: colors.faint,
+                                  fontSize: 18,
+                                ),
+                              ),
+                            ),
                           ),
-                        ),
+                          Builder(
+                            builder: (context) => IconButton(
+                              tooltip: 'More',
+                              icon: const Icon(Icons.more_horiz),
+                              onPressed: () => showAppleMenu(
+                                context,
+                                anchor: rectOf(context),
+                                entries: [
+                                  AppleMenuItem(
+                                    'Handwriting languages',
+                                    icon: Icons.translate,
+                                    onTap: _chooseLanguages,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Cancel'),
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
-                ),
-                if (loading) const LinearProgressIndicator(minHeight: 2),
-                if (all.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        BnChip(
-                          label: 'All ${all.length}',
-                          selected: _kind == null,
-                          onTap: () => setState(() {
-                            _kind = null;
-                            _selected = 0;
-                          }),
-                        ),
-                        for (final MapEntry(key: source, value: label)
-                            in _chips.entries)
-                          if (counts[source] case final n?)
+                    ),
+                    SizedBox(
+                      height: 1,
+                      child: ColoredBox(color: colors.divider),
+                    ),
+                    if (loading) const LinearProgressIndicator(minHeight: 2),
+                    if (all.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                        child: Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: [
                             BnChip(
-                              label: '$label $n',
-                              selected: _kind == source,
+                              label: 'All',
+                              selected: _kind == null,
                               onTap: () => setState(() {
-                                _kind = source;
+                                _kind = null;
                                 _selected = 0;
                               }),
                             ),
-                      ],
-                    ),
-                  ),
-                if (hits.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
-                    child: Text(
-                      '${hits.length} result${hits.length == 1 ? '' : 's'} · '
-                      '$pageCount page${pageCount == 1 ? '' : 's'}',
-                      style: BnType.caption.copyWith(color: colors.muted),
-                    ),
-                  ),
-                Expanded(
-                  child: hits.isEmpty
-                      ? Center(
-                          child: Text(
-                            _query.trim().isEmpty
-                                ? 'Type a word to search'
-                                : loading
-                                ? 'Searching…'
-                                : 'No results',
-                            style: BnType.caption.copyWith(color: colors.muted),
-                          ),
-                        )
-                      : ListView(
-                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-                          children: [
-                            for (final (i, hit) in hits.indexed) ...[
-                              if (i == 0 ||
-                                  hits[i - 1].pageIndex != hit.pageIndex)
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    top: 12,
-                                    bottom: 6,
-                                  ),
-                                  child: Text(
-                                    'PAGE ${hit.pageIndex + 1}',
-                                    style: BnType.micro.copyWith(
-                                      color: colors.muted,
-                                      fontWeight: FontWeight.w700,
-                                      letterSpacing: 0.6,
-                                    ),
-                                  ),
+                            for (final MapEntry(key: source, value: label)
+                                in _chips.entries)
+                              if (counts[source] != null)
+                                BnChip(
+                                  label: label,
+                                  selected: _kind == source,
+                                  onTap: () => setState(() {
+                                    _kind = source;
+                                    _selected = 0;
+                                  }),
                                 ),
-                              _ResultCard(
-                                hit: hit,
-                                page: hit.pageIndex < widget.pages.length
-                                    ? widget.pages[hit.pageIndex]
-                                    : null,
-                                selected: i == selected,
-                                onTap: () => _go(hits, i, close: true),
-                              ),
-                            ],
                           ],
                         ),
-                ),
-                if (hits.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                    child: Row(
-                      spacing: 8,
-                      children: [
-                        IconButton.outlined(
-                          tooltip: 'Previous',
-                          iconSize: 18,
-                          icon: const Icon(Icons.arrow_upward),
-                          onPressed: () => _go(hits, selected - 1),
+                      ),
+                    if (hits.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 18, 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${hits.length} '
+                                'match${hits.length == 1 ? '' : 'es'}',
+                                style: BnType.caption.copyWith(
+                                  color: colors.muted,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${groups.length} '
+                              'page${groups.length == 1 ? '' : 's'}',
+                              style: BnType.caption.copyWith(
+                                color: colors.muted,
+                              ),
+                            ),
+                          ],
                         ),
-                        IconButton.outlined(
-                          tooltip: 'Next',
-                          iconSize: 18,
-                          icon: const Icon(Icons.arrow_downward),
-                          onPressed: () => _go(hits, selected + 1),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '${selected + 1} of ${hits.length}',
-                          style: BnType.caption.copyWith(color: colors.text2),
-                        ),
-                      ],
+                      ),
+                    Flexible(
+                      child: hits.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 40,
+                              ),
+                              child: Text(
+                                q.isEmpty
+                                    ? 'Type to search this notebook'
+                                    : loading
+                                    ? 'Searching… (reading the PDF)'
+                                    : 'Nothing found for “${_query.trim()}”'
+                                          '${pdfEmpty ? '\n\nThis PDF has no text in it '
+                                                    '(a scan or pictures), so its '
+                                                    'words can\'t be searched yet.' : ''}',
+                                textAlign: TextAlign.center,
+                                style: BnType.body.copyWith(
+                                  color: colors.muted,
+                                ),
+                              ),
+                            )
+                          // built as it scrolls: 1000s of matches stay quick
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+                              itemCount: groups.length,
+                              itemBuilder: (context, g) => _PageGroup(
+                                hits: hits,
+                                from: groups[g].$1,
+                                count: groups[g].$2,
+                                query: q,
+                                selected: _selected,
+                                onTap: (i) {
+                                  Navigator.pop(context);
+                                  widget.onPick(hits, i, _query.trim());
+                                },
+                              ),
+                            ),
                     ),
-                  ),
-              ],
-            );
-          },
+                  ],
+                );
+              },
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-/// A result: a picture of where it was found, and what and where.
-class _ResultCard extends StatelessWidget {
+/// A page's results: its number, up to three matched lines, how many more
+/// there are on it, and the count.
+class _PageGroup extends StatelessWidget {
   const new({
-    required this.hit,
-    required this.page,
+    required this.hits,
+    required this.from,
+    required this.count,
+    required this.query,
     required this.selected,
     required this.onTap,
   });
 
-  final SearchHit hit;
-  final EditorPage? page;
-  final bool selected;
-  final VoidCallback onTap;
-
-  static const _previewSize = Size(120, 54);
-  static const _mark = Color(0xFFFFE9A8);
+  final List<SearchHit> hits;
+  final int from, count, selected;
+  final String query;
+  final void Function(int index) onTap;
 
   @override
   Widget build(BuildContext context) {
     final colors = BadNotesColors.of(context);
-    final end = hit.matchStart + hit.matchLength;
-    final handwriting = hit.source == 'Handwriting';
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: selected ? colors.accentTint : colors.surface,
-        clipBehavior: .antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(BnRadius.card),
-          side: BorderSide(
-            color: selected ? colors.accent : colors.hairline,
-            width: selected ? 2 : 1,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 10,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: PageChip(hits[from].pageIndex),
           ),
-        ),
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(8),
-            child: Row(
+          Expanded(
+            child: Column(
+              crossAxisAlignment: .stretch,
               children: [
-                Container(
-                  width: _previewSize.width,
-                  height: _previewSize.height,
-                  clipBehavior: .antiAlias,
-                  decoration: BoxDecoration(
-                    // ink is drawn for paper, so paper even in dark mode
-                    color: handwriting ? Colors.white : colors.sunkenSoft,
-                    border: Border.all(color: colors.hairline),
-                    borderRadius: BorderRadius.circular(BnRadius.chip),
-                  ),
-                  child: _preview(colors, end),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: .start,
-                    spacing: 2,
-                    children: [
-                      Text(
-                        handwriting
-                            ? hit.snippet
-                            : hit.snippet.substring(hit.matchStart, end),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: BnType.body.copyWith(
-                          color: colors.text,
-                          fontWeight: FontWeight.w700,
+                for (var i = from; i < from + min(count, 3); i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Material(
+                      color: i == selected
+                          ? const Color(0xFFFFE9C2)
+                          : colors.sunkenSoft,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: const BorderRadius.all(
+                          Radius.circular(8),
+                        ),
+                        side: i == selected
+                            ? const BorderSide(color: Color(0xFFFFB547))
+                            : BorderSide.none,
+                      ),
+                      child: InkWell(
+                        borderRadius: const BorderRadius.all(Radius.circular(8)),
+                        onTap: () => onTap(i),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          child: Text.rich(
+                            TextSpan(
+                              style: BnType.caption.copyWith(
+                                color: colors.text2,
+                              ),
+                              children: markedSpans(
+                                hits[i].snippet,
+                                query,
+                                colors,
+                              ),
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
-                      Text(
-                        switch (hit.source) {
-                          'Text' => 'Typed text',
-                          final source => source,
-                        },
-                        style: BnType.micro.copyWith(color: colors.muted),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
+                if (count > 3)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton(
+                      onPressed: () => onTap(from + 3),
+                      child: Text('+${count - 3} more on this page'),
+                    ),
+                  ),
               ],
             ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _preview(BadNotesColors colors, int end) {
-    if ((page, hit.bounds, hit.word) case (
-      final ink?,
-      final line?,
-      final word?,
-    )) {
-      final height = max(line.height * 1.3, 1.0);
-      final width = max(
-        word.width + line.height,
-        height * _previewSize.width / _previewSize.height,
-      );
-      final crop = Rect.fromCenter(
-        center: Offset(word.center.dx, line.center.dy),
-        width: width,
-        height: width * _previewSize.height / _previewSize.width,
-      );
-      return CustomPaint(
-        painter: _InkPreview(
-          strokes: [
-            for (final s in ink.strokes)
-              if (HandwritingOcr.isWriting(s) && s.bounds.overlaps(crop)) s,
-          ],
-          crop: crop,
-          word: word,
-          mark: _mark,
-        ),
-      );
-    }
-    final before = hit.snippet.substring(0, hit.matchStart);
-    return Padding(
-      padding: const EdgeInsets.all(6),
-      child: Text.rich(
-        TextSpan(
-          style: BnType.caption.copyWith(color: colors.text2, height: 1.3),
-          children: [
-            TextSpan(
-              text:
-                  '…${before.substring(max(0, before.length - 12))}',
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '$count',
+              style: BnType.caption.copyWith(color: colors.muted),
             ),
-            TextSpan(
-              text: hit.snippet.substring(hit.matchStart, end),
-              style: const TextStyle(
-                fontWeight: FontWeight.w700,
-                color: Colors.black87,
-                backgroundColor: _mark,
-              ),
-            ),
-            TextSpan(text: '${hit.snippet.substring(end)}…'),
-          ],
-        ),
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
+          ),
+        ],
       ),
     );
   }
 }
 
-/// The ink around a handwriting result, scaled to fit, with the matched
-/// words marked behind it.
-class _InkPreview extends CustomPainter {
-  new({
-    required this.strokes,
-    required this.crop,
-    required this.word,
-    required this.mark,
+/// The small bar over the page while going through a search's results: the
+/// query, which result of how many, up and down, the list again, and close.
+class SearchPill extends StatelessWidget {
+  const new({
+    super.key,
+    required this.query,
+    required this.index,
+    required this.total,
+    required this.onStep,
+    required this.onList,
+    required this.onClose,
   });
 
-  final List<Stroke> strokes;
-  final Rect crop, word;
-  final Color mark;
+  final String query;
+  final int index, total;
+  final void Function(int by) onStep;
+  final VoidCallback onList, onClose;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final scale = min(size.width / crop.width, size.height / crop.height);
-    canvas
-      ..translate(size.width / 2, size.height / 2)
-      ..scale(scale)
-      ..translate(-crop.center.dx, -crop.center.dy);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(
-        word.inflate(word.height * 0.08),
-        Radius.circular(word.height * 0.12),
-      ),
-      Paint()..color = mark,
+  Widget build(BuildContext context) {
+    Widget button(IconData icon, String tip, VoidCallback onTap) => IconButton(
+      tooltip: tip,
+      onPressed: onTap,
+      visualDensity: VisualDensity.compact,
+      style: IconButton.styleFrom(backgroundColor: const Color(0x1FFFFFFF)),
+      icon: Icon(icon, size: 18, color: Colors.white),
     );
-    for (final s in strokes) {
-      canvas.drawPath(s.highQualityPath, Paint()..color = s.color);
-    }
+    return Material(
+      color: const Color(0xFF1C1C1E),
+      shape: const StadiumBorder(),
+      elevation: 8,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 4, 4, 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 4,
+          children: [
+            GestureDetector(
+              onTap: onList,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 180),
+                child: Text(
+                  '$query · ${index + 1} / $total',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: BnType.caption.copyWith(color: Colors.white),
+                ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            button(Icons.keyboard_arrow_up, 'Previous', () => onStep(-1)),
+            button(Icons.keyboard_arrow_down, 'Next', () => onStep(1)),
+            button(Icons.list, 'All results', onList),
+            button(Icons.close, 'Close search', onClose),
+          ],
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(_InkPreview old) =>
-      old.crop != crop ||
-      old.word != word ||
-      old.strokes.length != strokes.length;
 }

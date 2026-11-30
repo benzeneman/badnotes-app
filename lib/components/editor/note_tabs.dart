@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:badnotes/components/ui/ui.dart';
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:badnotes/components/editor/note_split_view.dart';
@@ -51,6 +54,9 @@ class NoteTabs {
   static final requested = ValueNotifier<String?>(null);
 
   static void open(String path) {
+    // a note with no path yet (a new one before its first save) is no tab:
+    // it showed as a blank tab with no name
+    if (path.isEmpty) return;
     if (!paths.value.contains(path)) paths.value = [...paths.value, path];
     active.value = path;
   }
@@ -82,6 +88,23 @@ class _TabbedEditorState extends State<TabbedEditor> {
   late String? _pdfPath = widget.pdfPath;
   var _switches = 0;
 
+  /// The note shown before the switch, kept on top (untouchable) until the
+  /// new one has loaded: no blank page, no jump, the tools don't vanish.
+  ({int key, String? path, String? pdfPath})? _old;
+  Timer? _oldTimer;
+
+  void _dropOld() {
+    _oldTimer?.cancel();
+    if (_old != null && mounted) setState(() => _old = null);
+  }
+
+  void _onOpened() {
+    if (Editor.opened.value != _path || _old == null) return;
+    // a beat more: the opened note settles its view (zoom, page) first
+    _oldTimer?.cancel();
+    _oldTimer = Timer(const Duration(milliseconds: 600), _dropOld);
+  }
+
   var _paneKey = GlobalKey<EditorState>();
   String? _panePath;
 
@@ -91,6 +114,7 @@ class _TabbedEditorState extends State<TabbedEditor> {
     final path = NoteTabs.requested.value;
     if (path == null || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
     NoteTabs.requested.value = null;
+    LagRecorder.doing('tab switch', lasts: const Duration(seconds: 2));
     // a note can't be open twice: the two swap places
     final beside = NoteTabs.split.value;
     final main = NoteTabs.active.value ?? _path;
@@ -104,10 +128,20 @@ class _TabbedEditorState extends State<TabbedEditor> {
       );
     }
     setState(() {
+      // only a note with a path is kept up: an Editor with no path makes
+      // a NEW note, so a tab first opened as a new note (path null here)
+      // would have been made again, an extra 'Untitled' in the tabs
+      final shown = NoteTabs.active.value ?? _path;
+      _old = shown == null || shown == path
+          ? null
+          : (key: _switches, path: shown, pdfPath: null);
       _path = path;
       _pdfPath = null;
       _switches++;
     });
+    // never kept long, even if the new note doesn't say it's ready
+    _oldTimer?.cancel();
+    _oldTimer = Timer(const Duration(milliseconds: 2000), _dropOld);
   }
 
   @override
@@ -115,11 +149,14 @@ class _TabbedEditorState extends State<TabbedEditor> {
     super.initState();
     NoteTabs.requested.addListener(_onRequest);
     NoteTabs.savePane = _savePane;
+    Editor.opened.addListener(_onOpened);
   }
 
   @override
   void dispose() {
     NoteTabs.requested.removeListener(_onRequest);
+    Editor.opened.removeListener(_onOpened);
+    _oldTimer?.cancel();
     if (NoteTabs.savePane == _savePane) NoteTabs.savePane = null;
     super.dispose();
   }
@@ -135,19 +172,31 @@ class _TabbedEditorState extends State<TabbedEditor> {
       return ResizableSplit(
         axis: split?.axis ?? Axis.horizontal,
         paneFirst: split?.paneFirst ?? false,
-        // another tab: the note fades over the last one instead of the
-        // page going blank while it loads
-        main: AnimatedSwitcher(
-          duration: BnMotion.normal,
-          switchInCurve: BnMotion.curve,
-          switchOutCurve: Curves.easeInCubic,
-          layoutBuilder: (current, previous) =>
-              Stack(fit: StackFit.expand, children: [...previous, ?current]),
-          child: Editor(
-            key: ValueKey(_switches),
-            path: _path,
-            pdfPath: _pdfPath,
-          ),
+        // another tab: the new note under the old one, which stays up
+        // (untouchable) until the new one has loaded. Fading one over the
+        // other drew two editors see-through, and the page went blank
+        main: Stack(
+          fit: StackFit.expand,
+          children: [
+            // keyed here, the Stack's own children: keyed one level down
+            // (inside IgnorePointer) the old note was made afresh, blank
+            // the same widgets around each note before and after: a change
+            // there would make the old note afresh too
+            KeyedSubtree(
+              key: ValueKey(_switches),
+              child: IgnorePointer(
+                ignoring: false,
+                child: Editor(path: _path, pdfPath: _pdfPath),
+              ),
+            ),
+            if (_old case final old?)
+              KeyedSubtree(
+                key: ValueKey(old.key),
+                child: IgnorePointer(
+                  child: Editor(path: old.path, pdfPath: old.pdfPath),
+                ),
+              ),
+          ],
         ),
         pane: split == null
             ? null

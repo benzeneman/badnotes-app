@@ -384,7 +384,15 @@ abstract class HandwritingOcr {
 
   /// A page's fingerprint: its writing and the languages it's read in.
   /// Changes when a stroke is added, removed or moved.
-  static String _keyOf(EditorPage page) {
+  /// A page's typed words: its text, and its text boxes' and sticky
+  /// notes' (pictures that know the text they were made from).
+  static String typedTextOf(EditorPage page) => [
+    page.quill.controller.document.toPlainText().trim(),
+    for (final image in page.images)
+      if (image is SvgEditorImage) ?image.note?.text.trim(),
+  ].where((t) => t.isNotEmpty).join('\n');
+
+  static String keyOf(EditorPage page) {
     var points = 0, sum = 0.0;
     var count = 0;
     for (final s in page.strokes) {
@@ -407,11 +415,8 @@ abstract class HandwritingOcr {
     try {
       final old = readPages(notePath);
       // read now: a closing note's pages are let go of while this runs
-      final typedTexts = [
-        for (final page in pages)
-          page.quill.controller.document.toPlainText().trim(),
-      ];
-      final keys = [for (final page in pages) _keyOf(page)];
+      final typedTexts = [for (final page in pages) typedTextOf(page)];
+      final keys = [for (final page in pages) keyOf(page)];
       final writing = [
         for (final page in pages) page.strokes.where(isWriting).toList(),
       ];
