@@ -6819,22 +6819,9 @@ class EditorState extends State<Editor> {
   /// Each page's text: typed and pdf text at once, then again with
   /// handwriting recognized if the note changed since last time.
   Stream<List<OcrPage>> _searchTexts() async* {
+    // filled in as each page's PDF is read: what's found shows at once, a
+    // long PDF doesn't hold every result back until its last page
     final pdfTexts = <String>[];
-    for (final page in coreInfo.pages) {
-      final pdfs = [
-        ?page.backgroundImage,
-        ...page.images,
-      ].whereType<PdfEditorImage>();
-      final texts = <String>[];
-      for (final pdf in pdfs) {
-        try {
-          texts.add(await pdf.loadText());
-        } catch (e) {
-          log.warning('Could not read pdf text', e);
-        }
-      }
-      pdfTexts.add(texts.join(' '));
-    }
 
     List<OcrPage> all() {
       final handwriting = HandwritingOcr.readPages(coreInfo.filePath);
@@ -6849,13 +6836,42 @@ class EditorState extends State<Editor> {
                 read.lines,
               _ => const [],
             },
-            typed: page.quill.controller.document.toPlainText(),
+            typed: HandwritingOcr.typedTextOf(page),
             pdf: pdfTexts.getOrNull(i) ?? '',
           ),
       ];
     }
 
     yield all();
+    final hasPdf = coreInfo.pages.any(
+      (page) => [
+        ?page.backgroundImage,
+        ...page.images,
+      ].any((image) => image is PdfEditorImage),
+    );
+    if (hasPdf) {
+      final shown = Stopwatch()..start();
+      for (final page in coreInfo.pages) {
+        final texts = <String>[];
+        for (final pdf in [
+          ?page.backgroundImage,
+          ...page.images,
+        ].whereType<PdfEditorImage>()) {
+          try {
+            texts.add(await pdf.loadText());
+          } catch (e) {
+            log.warning('Could not read pdf text', e);
+          }
+        }
+        pdfTexts.add(texts.join(' '));
+        // the results grow a few times a second, not on every page
+        if (shown.elapsedMilliseconds > 300) {
+          shown.reset();
+          yield all();
+        }
+      }
+      yield all();
+    }
     // changed since its writing was read: read the changed pages now
     if (_ocrDirty && !coreInfo.readOnly) {
       _ocrTimer?.cancel();

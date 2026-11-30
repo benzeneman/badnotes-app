@@ -24,7 +24,6 @@ import 'package:badnotes/data/file_manager/file_manager.dart';
 import 'package:badnotes/data/locks.dart';
 import 'package:badnotes/data/prefs.dart';
 import 'package:badnotes/data/routes.dart';
-import 'package:badnotes/i18n/strings.g.dart';
 import 'package:badnotes/pages/editor/editor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
@@ -747,7 +746,7 @@ class _BrowsePageState extends State<BrowsePage> {
         showNotebooks &&
         stows.homeLayout.value != HomeLayout.list;
     final main = [
-      if (showFolders && !together)
+      if (showFolders && !together && folders.isNotEmpty)
         _foldersSection(context, folders, isAtRoot, margin, right),
       if (showNotebooks)
         _notebooksSection(
@@ -838,11 +837,11 @@ class _BrowsePageState extends State<BrowsePage> {
           final tileHeight = tileWidth * 0.78;
           final list = stows.homeLayout.value == HomeLayout.list;
           // on the desk, one row and "See all"
-          final shown = onDesk && folders.length > columns - 1
-              ? folders.take(columns - 1).toList()
+          final shown = onDesk && folders.length > columns
+              ? folders.take(columns).toList()
               : folders;
-          final withNew = _filter != .favorites;
-          final count = shown.length + (withNew ? 1 : 0);
+          // no "New folder" tile: the dock's New makes folders
+          final count = shown.length;
           return SliverMainAxisGroup(
             slivers: [
               if (!_allFolders)
@@ -892,19 +891,6 @@ class _BrowsePageState extends State<BrowsePage> {
                 ),
                 itemCount: count,
                 itemBuilder: (context, i) {
-                  if (i == shown.length) {
-                    return Align(
-                      alignment: Alignment.topCenter,
-                      child: AspectRatio(
-                        aspectRatio: 1 / 0.78,
-                        child: BnNewFolderTile(
-                          label: t.home.newFolder.newFolder,
-                          onTap: () =>
-                              HomeChrome.newMenu.value.newFolder(context),
-                        ),
-                      ),
-                    );
-                  }
                   return DeskFolderTile(
                     key: ValueKey(shown[i]),
                     name: shown[i],
@@ -924,7 +910,6 @@ class _BrowsePageState extends State<BrowsePage> {
   /// The desk's folders on a phone: one row that scrolls sideways, edge to
   /// edge, with "New folder" at its end. A grid there showed one folder.
   Widget _folderRow(BuildContext context, List<String> folders, double margin) {
-    final withNew = _filter != .favorites;
     return SliverPadding(
       padding: const EdgeInsets.only(bottom: 28),
       sliver: SliverToBoxAdapter(
@@ -944,19 +929,13 @@ class _BrowsePageState extends State<BrowsePage> {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 padding: EdgeInsets.symmetric(horizontal: margin),
-                itemCount: folders.length + (withNew ? 1 : 0),
+                itemCount: folders.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 12),
                 // two and a bit show at 360 dp, so the row reads as one
                 // that scrolls
                 itemBuilder: (context, i) => SizedBox(
                   width: 148,
-                  child: i == folders.length
-                      ? BnNewFolderTile(
-                          label: t.home.newFolder.newFolder,
-                          onTap: () =>
-                              HomeChrome.newMenu.value.newFolder(context),
-                        )
-                      : DeskFolderTile(
+                  child: DeskFolderTile(
                           key: ValueKey(folders[i]),
                           name: folders[i],
                           path: '${path ?? ''}/${folders[i]}',
