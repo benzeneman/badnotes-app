@@ -25,6 +25,7 @@ import 'package:badnotes/data/locks.dart';
 import 'package:badnotes/data/prefs.dart';
 import 'package:badnotes/data/routes.dart';
 import 'package:badnotes/pages/editor/editor.dart';
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:go_router/go_router.dart';
@@ -410,7 +411,17 @@ class _BrowsePageState extends State<BrowsePage> {
       backgroundColor: colors.desk,
       body: Stack(
         children: [
-          CustomScrollView(
+          NotificationListener<ScrollUpdateNotification>(
+            onNotification: (_) {
+              LagRecorder.doing(
+                'home scroll',
+                lasts: const Duration(milliseconds: 300),
+              );
+              return false;
+            },
+            child: CustomScrollView(
+            // the next covers are built a little before they scroll in
+            cacheExtent: 600,
             slivers: [
               // the insets are read in small builders, so a keyboard
               // opening (a rename) doesn't rebuild the grid each frame
@@ -503,6 +514,7 @@ class _BrowsePageState extends State<BrowsePage> {
                 ),
               ),
             ],
+          ),
           ),
           const SyncErrorBanner(),
           Builder(

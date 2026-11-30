@@ -49,15 +49,14 @@ class DocumentGrid extends StatelessWidget {
 
   Widget _file(String file, {required bool asRow}) {
     // No fade in: it replayed on every card that scrolled back into view, each
-    // frame of it drawing the card offscreen.
-    return RepaintBoundary(
-      child: PreviewCard(
-        filePath: file,
-        toggleSelection: _toggle,
-        selected: selectedFiles.value.contains(file),
-        isAnythingSelected: selectedFiles.value.isNotEmpty,
-        asRow: asRow,
-      ),
+    // frame of it drawing the card offscreen. No layer of its own either:
+    // its cover frame has one
+    return PreviewCard(
+      filePath: file,
+      toggleSelection: _toggle,
+      selected: selectedFiles.value.contains(file),
+      isAnythingSelected: selectedFiles.value.isNotEmpty,
+      asRow: asRow,
     );
   }
 

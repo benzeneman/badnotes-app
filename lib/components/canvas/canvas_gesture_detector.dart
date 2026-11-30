@@ -619,6 +619,8 @@ class CanvasGestureDetectorState extends State<CanvasGestureDetector>
   /// edges. Not while two fingers zoom: the page follows them then, and is
   /// moved into view smoothly when they lift ([_settle]).
   void onTransformChanged() {
+    // frames while the page moves are reported as scrolling
+    LagRecorder.doing('canvas scroll', lasts: const Duration(milliseconds: 300));
     InkCache.markMoving();
     final zoom = widget._transformationController.value.approxScale;
     if (zoom != _lastScale) {

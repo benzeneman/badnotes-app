@@ -1,4 +1,5 @@
 import 'package:badnotes/components/ui/ui.dart';
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:badnotes/components/editor/note_split_view.dart';
@@ -91,6 +92,7 @@ class _TabbedEditorState extends State<TabbedEditor> {
     final path = NoteTabs.requested.value;
     if (path == null || !(ModalRoute.of(context)?.isCurrent ?? true)) return;
     NoteTabs.requested.value = null;
+    LagRecorder.doing('tab switch', lasts: const Duration(seconds: 2));
     // a note can't be open twice: the two swap places
     final beside = NoteTabs.split.value;
     final main = NoteTabs.active.value ?? _path;
@@ -135,19 +137,13 @@ class _TabbedEditorState extends State<TabbedEditor> {
       return ResizableSplit(
         axis: split?.axis ?? Axis.horizontal,
         paneFirst: split?.paneFirst ?? false,
-        // another tab: the note fades over the last one instead of the
-        // page going blank while it loads
-        main: AnimatedSwitcher(
-          duration: BnMotion.normal,
-          switchInCurve: BnMotion.curve,
-          switchOutCurve: Curves.easeInCubic,
-          layoutBuilder: (current, previous) =>
-              Stack(fit: StackFit.expand, children: [...previous, ?current]),
-          child: Editor(
-            key: ValueKey(_switches),
-            path: _path,
-            pdfPath: _pdfPath,
-          ),
+        // another tab: the new note at once, over its last picture while
+        // it loads. Fading it over the old one drew two whole editors for
+        // the switch, the old one showing through
+        main: Editor(
+          key: ValueKey(_switches),
+          path: _path,
+          pdfPath: _pdfPath,
         ),
         pane: split == null
             ? null

@@ -45,6 +45,20 @@ abstract final class ThumbnailMarks {
     }
   }
 
+  /// [keepsColors], read without blocking.
+  static Future<bool> keepsColorsAsync(File file) async {
+    try {
+      final raf = await file.open();
+      try {
+        return String.fromCharCodes(await raf.read(80)).contains(_keyword);
+      } finally {
+        await raf.close();
+      }
+    } on FileSystemException {
+      return false;
+    }
+  }
+
   static Uint8List _uint32(int value) =>
       Uint8List(4)..buffer.asByteData().setUint32(0, value);
 }

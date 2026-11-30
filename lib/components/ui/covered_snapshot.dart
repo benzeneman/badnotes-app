@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/material.dart';
 
 /// Shows [child] as a still picture while another route (a dialog, a
@@ -63,6 +64,27 @@ class _CoveredSnapshotState extends State<CoveredSnapshot> {
   void _update() {
     _still = _live == null && !(ModalRoute.isCurrentOf(context) ?? true);
     if (!_still) {
+      // the route over it closing: still until it has gone, or the whole
+      // screen is drawn live under its closing animation (open was smooth,
+      // closing stuttered)
+      final cover = ModalRoute.of(context)?.secondaryAnimation;
+      if (_live == null &&
+          _controller.allowSnapshotting &&
+          cover != null &&
+          cover.status == AnimationStatus.reverse) {
+        void done(AnimationStatus status) {
+          if (status != AnimationStatus.dismissed &&
+              status != AnimationStatus.forward) {
+            return;
+          }
+          cover.removeStatusListener(done);
+          if (mounted && !_still) _controller.allowSnapshotting = false;
+        }
+
+        LagRecorder.doing('popover close', lasts: const Duration(milliseconds: 500));
+        cover.addStatusListener(done);
+        return;
+      }
       _controller.allowSnapshotting = false;
       return;
     }

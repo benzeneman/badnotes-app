@@ -1,3 +1,4 @@
+import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:perfect_freehand/perfect_freehand.dart';
@@ -161,8 +162,31 @@ class _LivePainter extends CustomPainter {
   final _LiveInk live;
 
   @override
-  void paint(Canvas canvas, Size size) =>
-      live.stroke?.paint(canvas, size.width, cache: false);
+  void paint(Canvas canvas, Size size) {
+    final stroke = live.stroke;
+    if (stroke == null) return;
+    if (stroke.tool == QuickTool.highlighter) {
+      return stroke.paint(canvas, size.width, cache: false);
+    }
+    // while the pen moves, a plain round line: working out the whole
+    // outline again on every move (perfect_freehand) grew with the line and
+    // made the pen trail. The outline is made once, when the pen lifts.
+    final w = size.width, p = stroke.points;
+    final path = Path()..moveTo(p[0] * w, p[1] * w);
+    for (int i = 3; i < p.length; i += 3) {
+      path.lineTo(p[i] * w, p[i + 1] * w);
+    }
+    if (p.length == 3) path.lineTo(p[0] * w + 0.1, p[1] * w);
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = stroke.color
+        ..style = PaintingStyle.stroke
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round
+        ..strokeWidth = stroke.size * w * 0.8,
+    );
+  }
 
   @override
   bool shouldRepaint(_LivePainter old) => old.live != live;
@@ -298,7 +322,8 @@ class _QuickInkPadState extends State<QuickInkPad> {
           RepaintBoundary(
             child: CustomPaint(painter: BoardInkPainter(widget.ink)),
           ),
-          CustomPaint(painter: _LivePainter(_live)),
+          // its own layer: a move repaints only the line, not the note
+          RepaintBoundary(child: CustomPaint(painter: _LivePainter(_live))),
         ],
       );
       if (!_writing) return IgnorePointer(child: paint);
@@ -359,6 +384,7 @@ class _QuickInkPadState extends State<QuickInkPad> {
       return Listener(
         behavior: HitTestBehavior.opaque,
         onPointerDown: (event) {
+          LagRecorder.doing('quick ink', lasts: const Duration(seconds: 2));
           _down(event);
           if (_pointer != null || _blocked) return;
           _pointer = event.pointer;

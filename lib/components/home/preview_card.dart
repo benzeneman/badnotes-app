@@ -466,22 +466,24 @@ class _ThumbnailState extends ChangeNotifier {
   ResizeImage? _resized;
 
   void markAsChanged() {
+    if (_disposed) return;
     ++updateCount;
     notifyListeners();
+  }
+
+  var _disposed = false;
+
+  @override
+  void dispose() {
+    _disposed = true;
+    super.dispose();
   }
 
   /// The file changed: forget the old decoded picture.
   void refresh() {
     _resized?.evict();
-    _exists = _checkExists();
-    _keepsColors = _checkKeepsColors();
-    markAsChanged();
+    _recheck();
   }
-
-  bool _checkKeepsColors() => switch (image) {
-    (final FileImage fileImage) => ThumbnailMarks.keepsColors(fileImage.file),
-    _ => false,
-  };
 
   ImageProvider? get image => _image;
   ResizeImage? get resized => _resized;
@@ -490,9 +492,40 @@ class _ThumbnailState extends ChangeNotifier {
     _resized = image == null
         ? null
         : ResizeImage(image, width: _decodedWidth, allowUpscaling: false);
-    _exists = _checkExists();
-    _keepsColors = _checkKeepsColors();
+    _recheck();
+  }
+
+  /// Each thumbnail file's last check: whether it's there, and whether it
+  /// keeps its colors.
+  static final _known = <String, (bool, bool)>{};
+
+  /// Checks the picture's file off the UI thread: done for each card as it
+  /// scrolled in, the file checks made scrolling the covers stutter. The
+  /// last answer for the file shows meanwhile, so a card doesn't blink.
+  void _recheck() {
+    final image = _image;
+    if (image is! FileImage) {
+      _exists = image != null;
+      _keepsColors = false;
+      markAsChanged();
+      return;
+    }
+    final file = image.file;
+    final (exists, keeps) = _known[file.path] ?? (false, false);
+    _exists = exists;
+    _keepsColors = keeps;
     markAsChanged();
+    () async {
+      final exists = await file.exists();
+      final keeps = exists && await ThumbnailMarks.keepsColorsAsync(file);
+      _known[file.path] = (exists, keeps);
+      if (identical(_image, image) &&
+          (exists != _exists || keeps != _keepsColors)) {
+        _exists = exists;
+        _keepsColors = keeps;
+        markAsChanged();
+      }
+    }();
   }
 
   /// Looked up when the picture changes, not on every build.
@@ -502,12 +535,6 @@ class _ThumbnailState extends ChangeNotifier {
   /// Whether the note's first page keeps its paper color in dark mode.
   bool get keepsColors => _keepsColors;
   var _keepsColors = false;
-
-  bool _checkExists() => switch (image) {
-    (final FileImage fileImage) => fileImage.file.existsSync(),
-    null => false,
-    _ => true,
-  };
 }
 
 /// The long-press menu of a notebook (design N02).

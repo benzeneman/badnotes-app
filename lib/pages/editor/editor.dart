@@ -5911,7 +5911,9 @@ class EditorState extends State<Editor> {
   bool get _showsTools =>
       !_readingMode &&
       !_toolsHidden &&
-      !coreInfo.readOnly &&
+      // kept while a note loads (another tab), not gone and back; writing
+      // waits for it as before
+      (!coreInfo.readOnly || coreInfo.readOnlyReason == .placeholder) &&
       _textBox == null &&
       _placing == null &&
       _stickyColor == null;
