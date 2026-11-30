@@ -1229,7 +1229,12 @@ class CanvasPainter extends CustomPainter {
   /// big area it cost 40-100 ms on every erase move and every tile of a zoom,
   /// and ~0.8 s opening the note. Clearing in a layer over just the tile
   /// costs the same however many holes there are.
-  static bool _clearsManyHoles(Stroke stroke) => stroke.holes.length > 48;
+  /// Highlighters keep the kept region for big holes: they share one
+  /// see-through layer, and clearing each one in a layer of its own changed
+  /// how their overlaps look at a hole's edge.
+  static bool _clearsManyHoles(Stroke stroke) =>
+      stroke.holes.length > 48 &&
+      (stroke.toolId != .highlighter || stroke.holes.last.radius < 14);
 
   void _drawPencilStroke(Canvas canvas, Stroke stroke, Color color) =>
       paintGraphite(canvas, stroke, color, scale: _drawScale);

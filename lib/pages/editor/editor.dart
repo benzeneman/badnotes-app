@@ -9144,10 +9144,9 @@ class EditorState extends State<Editor> {
     final cleanUp = _cleanUpAsync();
     // a reopen waits for the save only, not the thumbnail drawn after it
     // (900 ms and a quiet moment later): that held a reopen up to 2 s
-    final closing = _lastSaveDone.future.timeout(
-      const Duration(seconds: 10),
-      onTimeout: () {},
-    );
+    // (always completes: the clean-up completes it when it ends; no timer
+    // here, a test's editor is gone with its fake clock)
+    final closing = _lastSaveDone.future;
     unawaited(cleanUp.whenComplete(() {
       if (!_lastSaveDone.isCompleted) _lastSaveDone.complete();
     }));
