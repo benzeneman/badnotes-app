@@ -481,8 +481,27 @@ class _ThumbnailState extends ChangeNotifier {
 
   /// The file changed: forget the old decoded picture.
   void refresh() {
-    _resized?.evict();
-    _recheck();
+    final resized = _resized;
+    if (resized == null) return _recheck();
+    // The new picture decoded first, then swapped in: evicted and shown at
+    // once, the cover went blank for a frame (a flicker on coming home,
+    // as the thumbnail was written after leaving the note).
+    unawaited(resized.evict().then((_) {
+      if (_disposed) return;
+      final stream = resized.resolve(ImageConfiguration.empty);
+      late final ImageStreamListener listener;
+      listener = ImageStreamListener(
+        (_, _) {
+          stream.removeListener(listener);
+          if (!_disposed) _recheck();
+        },
+        onError: (_, _) {
+          stream.removeListener(listener);
+          if (!_disposed) _recheck();
+        },
+      );
+      stream.addListener(listener);
+    }));
   }
 
   ImageProvider? get image => _image;
@@ -511,7 +530,13 @@ class _ThumbnailState extends ChangeNotifier {
       return;
     }
     final file = image.file;
-    final (exists, keeps) = _known[file.path] ?? (false, false);
+    // a file not seen yet is checked at once (a blank cover, then the
+    // picture, flickered); after that the last answer shows while it's
+    // checked again off the UI thread
+    final (exists, keeps) = _known[file.path] ??= () {
+      final there = file.existsSync();
+      return (there, there && ThumbnailMarks.keepsColors(file));
+    }();
     _exists = exists;
     _keepsColors = keeps;
     markAsChanged();
@@ -520,10 +545,13 @@ class _ThumbnailState extends ChangeNotifier {
       final keeps = exists && await ThumbnailMarks.keepsColorsAsync(file);
       _known[file.path] = (exists, keeps);
       if (identical(_image, image) &&
-          (exists != _exists || keeps != _keepsColors)) {
+          (exists != _exists || keeps != _keepsColors) &&
+          !_disposed) {
         _exists = exists;
         _keepsColors = keeps;
-        markAsChanged();
+        // the same picture: not counted as a new one (that rekeys the Image
+        // and blanked the cover for a frame: a flicker on coming home)
+        notifyListeners();
       }
     }();
   }
