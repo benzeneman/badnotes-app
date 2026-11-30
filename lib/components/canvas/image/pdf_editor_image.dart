@@ -145,11 +145,14 @@ class PdfEditorImage extends EditorImage {
     await document.pages[pdfPage].ensureLoaded();
   }
 
-  /// The text on this page of the pdf. Empty for a scan, which has only images.
+  /// The text of this pdf page, kept once read so searching again is quick
+  /// (the text doesn't change). Empty for a scan, which has only images.
+  String? _textCache;
   Future<String> loadText() async {
+    if (_textCache case final cached?) return cached;
     final page = (await _openDocument()).pages[pdfPage];
     await page.ensureLoaded();
-    return (await page.loadText())?.fullText ?? '';
+    return _textCache = (await page.loadText())?.fullText ?? '';
   }
 
   /// Where [query] is on this page of the pdf, within [area] of the note's page.
