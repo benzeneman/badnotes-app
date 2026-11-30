@@ -99,7 +99,7 @@ class _TabbedEditorState extends State<TabbedEditor> {
     if (Editor.opened.value != _path || _old == null) return;
     // a beat more: the opened note settles its view (zoom, page) first
     _oldTimer?.cancel();
-    _oldTimer = Timer(const Duration(milliseconds: 250), _dropOld);
+    _oldTimer = Timer(const Duration(milliseconds: 600), _dropOld);
   }
 
   var _paneKey = GlobalKey<EditorState>();
@@ -132,7 +132,7 @@ class _TabbedEditorState extends State<TabbedEditor> {
     });
     // never kept long, even if the new note doesn't say it's ready
     _oldTimer?.cancel();
-    _oldTimer = Timer(const Duration(milliseconds: 1500), _dropOld);
+    _oldTimer = Timer(const Duration(milliseconds: 2000), _dropOld);
   }
 
   @override

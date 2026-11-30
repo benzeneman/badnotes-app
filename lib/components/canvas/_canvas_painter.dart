@@ -1158,7 +1158,7 @@ class CanvasPainter extends CustomPainter {
       // Only [area] is drawn (a tile, or where the eraser has been).
       final there = only.intersect(bounds);
       if (there.isEmpty) return;
-      if (_clearsManySmallHoles(stroke)) {
+      if (_clearsManyHoles(stroke)) {
         // Lots of SMALL holes (erasing zoomed right in): clear the eraser's
         // way out of the ink as stroked lines in a layer over this area — the
         // GPU strokes a line cheaply however long it is. Clipping to a path of
@@ -1221,8 +1221,13 @@ class CanvasPainter extends CustomPainter {
   /// Whether to clear [stroke]'s holes as stroked lines in a layer (many
   /// small holes, from erasing zoomed in) rather than clip to its kept region
   /// (a path of that many tiny ovals is slow to build and to clip by).
-  static bool _clearsManySmallHoles(Stroke stroke) =>
-      stroke.holes.length > 48 && stroke.holes.last.radius < 14;
+  ///
+  /// Any size now: big holes went to the kept region, a path difference
+  /// over every hole that grew more complex with each one. After erasing a
+  /// big area it cost 40-100 ms on every erase move and every tile of a zoom,
+  /// and ~0.8 s opening the note. Clearing in a layer over just the tile
+  /// costs the same however many holes there are.
+  static bool _clearsManyHoles(Stroke stroke) => stroke.holes.length > 48;
 
   void _drawPencilStroke(Canvas canvas, Stroke stroke, Color color) =>
       paintGraphite(canvas, stroke, color, scale: _drawScale);
