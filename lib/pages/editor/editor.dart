@@ -656,6 +656,7 @@ class EditorState extends State<Editor> {
         // reading the file
         'waited for save ms': _waitedForClosing.elapsedMilliseconds,
         'read ms': _readMs,
+        ...coreInfo.loadTimings,
         'ms': opening.elapsedMilliseconds,
         'pages': coreInfo.pages.length,
         'strokes': coreInfo.pages.fold<int>(
