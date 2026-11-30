@@ -68,6 +68,36 @@ class FloatingToolbar extends StatefulWidget {
     );
   }
 
+  /// Whether the top edge means the tools go into the editor's header
+  /// (a wide tablet) instead of floating there: dropped at the top, the pen
+  /// glides up first, and the header's tools take over once it's there.
+  static bool Function()? topIsHeader;
+
+  /// Where the round pen was let go after being dragged out of the header
+  /// (global): the bar next built glides from there and opens up, instead
+  /// of being at its edge at once. Taken by the next bar built.
+  static Offset? arriveAt;
+
+  /// The round pen with [icon] (24×24 path data) on it, as the bar looks
+  /// while it's moved; also dragged out of the header.
+  static Widget pen(BuildContext context, String? icon) => Material(
+    key: const ValueKey('toolbar-lifted'),
+    color: EditorUi.of(context).bar,
+    elevation: 3,
+    shadowColor: Colors.black45,
+    shape: const CircleBorder(),
+    child: SizedBox.square(
+      dimension: 56,
+      child: Center(
+        child: BnPathIcon(
+          icon ?? BnToolIcons.pen,
+          size: 24,
+          color: EditorUi.accent,
+        ),
+      ),
+    ),
+  );
+
   static ToolbarEdge get savedEdge => switch (stows.floatingToolbarEdge.value) {
     0 => ToolbarEdge.top,
     1 => ToolbarEdge.left,
@@ -99,8 +129,42 @@ class _FloatingToolbarState extends State<FloatingToolbar>
   /// From the drop to its place at an edge, on a spring.
   late final _glide = AnimationController.unbounded(vsync: this)
     ..addStatusListener((status) {
-      if (status == AnimationStatus.completed) _from = null;
+      if (status != AnimationStatus.completed) return;
+      _from = null;
+      if (_toHeader) {
+        // there: the header's tools take over (this bar goes away)
+        _toHeader = false;
+        stows.floatingToolbarAlong.value = 0.5;
+        stows.floatingToolbarEdge.value = ToolbarEdge.top.index;
+      }
     });
+
+  /// Gliding up to the header as the pen, see [FloatingToolbar.topIsHeader].
+  var _toHeader = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final arrive = FloatingToolbar.arriveAt;
+    FloatingToolbar.arriveAt = null;
+    if (arrive == null) return;
+    // brought out of the header: the pen where it was let go, then it
+    // glides to its edge and opens up
+    _held.value = arrive;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final box = context.findRenderObject() as RenderBox?;
+      if (!mounted || box == null) return;
+      _held.value = box.globalToLocal(arrive);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _held.value == null) return;
+        _from = _held.value;
+        _held.value = null;
+        setState(() {});
+        _glide.value = 0;
+        _glide.animateWith(SpringSimulation(_spring, 0, 1, 0));
+      });
+    });
+  }
 
   /// About 300 ms, without going past and back.
   static final _spring = SpringDescription.withDampingRatio(
@@ -143,6 +207,7 @@ class _FloatingToolbarState extends State<FloatingToolbar>
     HapticFeedback.mediumImpact();
     _glide.stop();
     _from = null;
+    _toHeader = false;
     _barSize = _last.size;
     // the pen is under the finger from the start: nothing jumps later
     _held.value = box.globalToLocal(global);
@@ -219,8 +284,15 @@ class _FloatingToolbarState extends State<FloatingToolbar>
     _from = at;
     _held.value = null;
     _near.value = null;
-    stows.floatingToolbarEdge.value = edge.index;
-    stows.floatingToolbarAlong.value = along.clamp(0.0, 1.0);
+    if (edge == ToolbarEdge.top &&
+        _edge != ToolbarEdge.top &&
+        (FloatingToolbar.topIsHeader?.call() ?? false)) {
+      // up into the header: as the pen first, see [_glide]
+      _toHeader = true;
+    } else {
+      stows.floatingToolbarEdge.value = edge.index;
+      stows.floatingToolbarAlong.value = along.clamp(0.0, 1.0);
+    }
     HapticFeedback.selectionClick();
     setState(() {});
     _glide.value = 0;
@@ -275,30 +347,11 @@ class _FloatingToolbarState extends State<FloatingToolbar>
     );
   }
 
-  /// The bar while it's moved: a round pen with the tool on it.
-  Widget _pen(EditorUi ui) => Material(
-    key: const ValueKey('toolbar-lifted'),
-    color: ui.bar,
-    elevation: 3,
-    shadowColor: Colors.black45,
-    shape: const CircleBorder(),
-    child: SizedBox.square(
-      dimension: 56,
-      child: Center(
-        child: BnPathIcon(
-          widget.liftedIcon ?? BnToolIcons.pen,
-          size: 24,
-          color: EditorUi.accent,
-        ),
-      ),
-    ),
-  );
-
   @override
   Widget build(BuildContext context) {
     final ui = EditorUi.of(context);
     final lifted = _held.value != null;
-    final edge = _edge;
+    final edge = _toHeader ? ToolbarEdge.top : _edge;
     final axis = edge == ToolbarEdge.left || edge == ToolbarEdge.right
         ? Axis.vertical
         : Axis.horizontal;
@@ -336,8 +389,8 @@ class _FloatingToolbarState extends State<FloatingToolbar>
                 scale: Tween(begin: 0.7, end: 1.0).animate(animation),
                 child: FadeTransition(opacity: animation, child: child),
               ),
-              child: lifted
-                  ? _pen(ui)
+              child: lifted || _toHeader
+                  ? FloatingToolbar.pen(context, widget.liftedIcon)
                   : !widget.framed
                   ? ConstrainedBox(
                       key: ValueKey(axis),
@@ -390,7 +443,7 @@ class _FloatingToolbarState extends State<FloatingToolbar>
         final placed = CustomSingleChildLayout(
           delegate: _BarLayout(
             edge: edge,
-            along: _along,
+            along: _toHeader ? 0.5 : _along,
             held: _held,
             glide: _glide,
             from: () => _from,

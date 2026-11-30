@@ -827,9 +827,13 @@ class _BrowsePageState extends State<BrowsePage> {
       padding: EdgeInsets.fromLTRB(margin, 0, right, 28),
       sliver: SliverLayoutBuilder(
         builder: (context, constraints) {
-          final width = constraints.crossAxisExtent;
-          final columns = width >= 560 ? 5 : (width >= 380 ? 3 : 2);
-          const gap = 16.0;
+          // as many and as wide as the notebooks' covers under them; as
+          // tall as a folder that wide (104 at 148 wide)
+          final (:columns, :tileWidth, :gap) = DocumentGrid.layout(
+            context,
+            constraints.crossAxisExtent,
+          );
+          final tileHeight = (tileWidth * 104 / 148).clamp(84.0, 170.0);
           // on the desk, one row and "See all"
           final shown = onDesk && folders.length > columns - 1
               ? folders.take(columns - 1).toList()
@@ -851,7 +855,7 @@ class _BrowsePageState extends State<BrowsePage> {
                   crossAxisCount: columns,
                   crossAxisSpacing: gap,
                   mainAxisSpacing: gap + 12,
-                  mainAxisExtent: 104,
+                  mainAxisExtent: tileHeight,
                 ),
                 itemCount: count,
                 itemBuilder: (context, i) {
@@ -866,6 +870,7 @@ class _BrowsePageState extends State<BrowsePage> {
                     name: shown[i],
                     path: '${path ?? ''}/${shown[i]}',
                     actions: folderActions,
+                    height: tileHeight,
                   );
                 },
               ),

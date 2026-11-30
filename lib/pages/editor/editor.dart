@@ -344,6 +344,8 @@ class EditorState extends State<Editor> {
     EditorSignals.covered.addListener(_onCovered);
     // the tools move between the header and a floating bar with its edge
     stows.floatingToolbarEdge.addListener(_toolbarMoved);
+    // dropped at the top, the floating bar's pen glides up into the header
+    FloatingToolbar.topIsHeader = _topIsHeader;
     // the page as it was left, shown at once while the note opens
     widget.initialPath.then((path) async {
       final picture = FileManager.getFile('$path.open.png');
@@ -5606,11 +5608,31 @@ class EditorState extends State<Editor> {
           builder: (context, _, _) => _toolbar(
             context,
             ToolbarPart.header,
-            title: docked
-                ? _dockedToolRow(context, bottom: false)
+            // the tools come into the header (the pen glided up to it)
+            // and leave it softly, not all at once
+            title: AnimatedSwitcher(
+              duration: BnMotion.normal,
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: ScaleTransition(
+                  scale: Tween(begin: 0.92, end: 1.0).animate(animation),
+                  child: child,
+                ),
+              ),
+              child: docked
+                ? KeyedSubtree(
+                    key: const ValueKey('docked tools'),
+                    child: _dockedToolRow(context, bottom: false),
+                  )
                 : _toolsInHeader(context)
-                ? _headerTools(context)
+                ? KeyedSubtree(
+                    key: const ValueKey('header tools'),
+                    child: _headerTools(context),
+                  )
                 : ListenableBuilder(
+                    key: const ValueKey('page number'),
                     listenable: _transformationController,
                     builder: (context, _) => Text(
                       _isBoard
@@ -5620,6 +5642,7 @@ class EditorState extends State<Editor> {
                       style: BnType.caption.copyWith(color: colors.muted),
                     ),
                   ),
+            ),
             centerTitle: true,
             undoPill: docked ? _undoRedo(context, floating: false) : null,
             timerChip: timers,
@@ -5704,33 +5727,21 @@ class EditorState extends State<Editor> {
   Widget _headerTools(BuildContext context) {
     final grip = Draggable<Object>(
       axis: null,
-      // a light stand-in while dragged: a second live toolbar would bind
-      // the shortcuts twice
-      feedback: Material(
-        color: Colors.transparent,
-        child: Opacity(
-          opacity: 0.9,
-          child: BnToolDock(
-            vertical: false,
-            children: [
-              const BnDragHandle(),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: Text(
-                  'Tools',
-                  style: BnType.body.copyWith(
-                    color: BadNotesColors.of(context).text,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-            ],
-          ),
+      // the round pen under the finger, as when the floating bar is moved
+      // (a "Tools" chip before); not a second live toolbar, which would
+      // bind the shortcuts twice
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Transform.translate(
+        offset: const Offset(-28, -28),
+        child: FloatingToolbar.pen(
+          context,
+          BnToolIcons.of(currentTool.toolId),
         ),
       ),
       childWhenDragging: const Opacity(opacity: 0.3, child: BnDragHandle()),
       onDragEnd: (details) {
         final size = MediaQuery.sizeOf(context);
+        // the pointer, where the pen's middle is
         final at = details.offset;
         final edge = at.dx < size.width * 0.25
             ? ToolbarEdge.left
@@ -5742,6 +5753,8 @@ class EditorState extends State<Editor> {
         // let go near the top: it stays in the header
         if (edge == null) return;
         HapticFeedback.selectionClick();
+        // the bar glides from here to its edge and opens up
+        FloatingToolbar.arriveAt = at;
         stows.floatingToolbarAlong.value = 0.5;
         stows.floatingToolbarEdge.value = edge.index;
       },
@@ -5774,6 +5787,15 @@ class EditorState extends State<Editor> {
       _headerHasTools(context) &&
       MediaQuery.sizeOf(context).width >= 1000 &&
       const {-1, 0}.contains(stows.floatingToolbarEdge.value);
+
+  /// Whether the tools would be in the header with the bar at the top,
+  /// for [FloatingToolbar.topIsHeader].
+  bool _topIsHeader() =>
+      mounted &&
+      !stows.toolbarDocked.value &&
+      _showsTools &&
+      _headerHasTools(context) &&
+      MediaQuery.sizeOf(context).width >= 1000;
 
   /// Whether the header (two rows, a tablet's) holds the docked tools.
   bool _headerHasTools(BuildContext context) =>
@@ -8919,6 +8941,9 @@ class EditorState extends State<Editor> {
   @override
   void dispose() {
     LagRecorder.step('editor dispose');
+    if (FloatingToolbar.topIsHeader == _topIsHeader) {
+      FloatingToolbar.topIsHeader = null;
+    }
     EditorSignals.covered.removeListener(_onCovered);
     NoteLocks.unlocked.removeListener(_checkLock);
     NoteLocks.book.removeListener(_checkLock);
