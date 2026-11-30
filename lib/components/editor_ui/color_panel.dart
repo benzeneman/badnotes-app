@@ -158,7 +158,7 @@ class _ColorPanelState extends State<ColorPanel> {
             .padLeft(6, '0')
             .toUpperCase();
 
-  static String _keyOf(Color c) => c.withValues(alpha: 1).toARGB32().toString();
+  static String keyOf(Color c) => c.withValues(alpha: 1).toARGB32().toString();
 
   /// The most width the wheel or grid can have for the rest of the panel to
   /// fit on screen: about 35% of the screen's height.
@@ -204,13 +204,13 @@ class _ColorPanelState extends State<ColorPanel> {
   Future<void> _add() async {
     final c = _draft;
     if (c == null) return;
-    if (!stows.pinnedColors.value.contains(_keyOf(c)) &&
+    if (!stows.pinnedColors.value.contains(keyOf(c)) &&
         !await Pro.mayAddColor(context, _custom.length)) {
       return;
     }
     if (!mounted) return;
-    if (!stows.pinnedColors.value.contains(_keyOf(c))) {
-      stows.pinnedColors.value = [...stows.pinnedColors.value, _keyOf(c)];
+    if (!stows.pinnedColors.value.contains(keyOf(c))) {
+      stows.pinnedColors.value = [...stows.pinnedColors.value, keyOf(c)];
     }
     setState(() {
       _color = c;
@@ -227,7 +227,7 @@ class _ColorPanelState extends State<ColorPanel> {
     setState(() {
       stows.pinnedColors.value = [
         for (final s in stows.pinnedColors.value)
-          if (s != _keyOf(c)) s,
+          if (s != keyOf(c)) s,
       ];
     });
   }

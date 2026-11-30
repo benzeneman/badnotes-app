@@ -628,6 +628,7 @@ class EditorState extends State<Editor> {
             ),
             query,
           );
+          _openSearch(query: query);
         });
       }
     }
@@ -6053,7 +6054,7 @@ class EditorState extends State<Editor> {
               delete: () => _deleteBoard(coreInfo.filePath),
             )
           : null,
-      openSearch: () => _scaffoldKey.currentState?.openEndDrawer(),
+      openSearch: _openSearch,
       toggleReadingMode: _toggleReadingMode,
       addPage: _isBoard
           ? (_) => const NewDocumentMenu().newWhiteboard(context)
@@ -6149,6 +6150,47 @@ class EditorState extends State<Editor> {
   }
 
   Timer? _searchHighlightTimer;
+
+  /// The search being gone through with the bar over the page, if any.
+  final _search =
+      ValueNotifier<({String query, List<SearchHit> hits, int index})?>(null);
+
+  /// Opens the note's search, dropping from the top as home's does, with
+  /// the bar's search in it if there is one.
+  void _openSearch({String? query}) {
+    final now = _search.value;
+    showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Close search',
+      barrierColor: BadNotesColors.of(context).scrim,
+      transitionDuration: BnMotion.normal,
+      pageBuilder: (context, _, _) => BnAboveKeyboard(
+        child: NoteSearchPanel(
+          texts: _searchTexts,
+          pages: coreInfo.pages,
+          chooseLanguages: _chooseHandwritingLanguages,
+          initialQuery: query ?? now?.query ?? '',
+          initialSelected: query == null ? now?.index ?? 0 : 0,
+          onPick: (hits, i, q) {
+            _search.value = (query: q, hits: hits, index: i);
+            _showSearchHit(hits[i], q);
+          },
+        ),
+      ),
+      transitionBuilder: (context, animation, _, child) =>
+          bnPopIn(context, animation, child, alignment: Alignment.topCenter),
+    );
+  }
+
+  void _stepSearch(int by) {
+    final s = _search.value;
+    if (s == null || s.hits.isEmpty) return;
+    // Dart's % never gives a negative: up from the first goes to the last
+    final i = (s.index + by) % s.hits.length;
+    _search.value = (query: s.query, hits: s.hits, index: i);
+    _showSearchHit(s.hits[i], s.query);
+  }
 
   /// Goes to a search result. In a pdf the words themselves light up. Typed text
   /// and handwriting don't know where their words are, so the page does.
@@ -6800,7 +6842,13 @@ class EditorState extends State<Editor> {
         for (final (i, page) in coreInfo.pages.indexed)
           OcrPage(
             key: '',
-            lines: handwriting.getOrNull(i)?.lines ?? const [],
+            // only what was read off the page as it is now: writing erased
+            // since then isn't found (and lit up where nothing is)
+            lines: switch (handwriting.getOrNull(i)) {
+              final read? when read.key == HandwritingOcr.keyOf(page) =>
+                read.lines,
+              _ => const [],
+            },
             typed: page.quill.controller.document.toPlainText(),
             pdf: pdfTexts.getOrNull(i) ?? '',
           ),
@@ -6808,7 +6856,9 @@ class EditorState extends State<Editor> {
     }
 
     yield all();
+    // changed since its writing was read: read the changed pages now
     if (_ocrDirty && !coreInfo.readOnly) {
+      _ocrTimer?.cancel();
       _ocrDirty = false;
       await HandwritingOcr.indexNote(coreInfo.filePath, coreInfo.pages);
       yield all();
@@ -8194,14 +8244,6 @@ class EditorState extends State<Editor> {
           child: Scaffold(
             key: _scaffoldKey,
             backgroundColor: EditorUi.of(context).desk,
-            // opens from its button: a swipe from the edge would stop the pen
-            endDrawerEnableOpenDragGesture: false,
-            endDrawer: NoteSearchPanel(
-              texts: _searchTexts,
-              pages: coreInfo.pages,
-              chooseLanguages: _chooseHandwritingLanguages,
-              showHit: _showSearchHit,
-            ),
             // The pages view takes the place of the note and its toolbar. The note
             // stays built underneath, only hidden, so it keeps its zoom and scroll
             // and isn't painted while the pages are.
@@ -8235,6 +8277,26 @@ class EditorState extends State<Editor> {
                     key: ValueKey('pages-panel-$_pagesAudio'),
                     child: _buildPagesPanel(context),
                   ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  top: MediaQuery.paddingOf(context).top + 64,
+                  child: ValueListenableBuilder(
+                    valueListenable: _search,
+                    builder: (context, s, _) => s == null
+                        ? const SizedBox.shrink()
+                        : Center(
+                            child: SearchPill(
+                              query: s.query,
+                              index: s.index,
+                              total: s.hits.length,
+                              onStep: _stepSearch,
+                              onList: _openSearch,
+                              onClose: () => _search.value = null,
+                            ),
+                          ),
+                  ),
+                ),
               ],
             ),
             floatingActionButton: _readingMode
@@ -8982,6 +9044,7 @@ class EditorState extends State<Editor> {
   @override
   void dispose() {
     LagRecorder.step('editor dispose');
+    _search.dispose();
     if (FloatingToolbar.topIsHeader == _topIsHeader) {
       FloatingToolbar.topIsHeader = null;
       FloatingToolbar.headerCenter = null;

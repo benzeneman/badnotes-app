@@ -384,7 +384,7 @@ abstract class HandwritingOcr {
 
   /// A page's fingerprint: its writing and the languages it's read in.
   /// Changes when a stroke is added, removed or moved.
-  static String _keyOf(EditorPage page) {
+  static String keyOf(EditorPage page) {
     var points = 0, sum = 0.0;
     var count = 0;
     for (final s in page.strokes) {
@@ -411,7 +411,7 @@ abstract class HandwritingOcr {
         for (final page in pages)
           page.quill.controller.document.toPlainText().trim(),
       ];
-      final keys = [for (final page in pages) _keyOf(page)];
+      final keys = [for (final page in pages) keyOf(page)];
       final writing = [
         for (final page in pages) page.strokes.where(isWriting).toList(),
       ];
