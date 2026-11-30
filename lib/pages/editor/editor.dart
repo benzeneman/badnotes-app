@@ -580,12 +580,17 @@ class EditorState extends State<Editor> {
             : null;
         if (closing != null) {
           Editor._reopened.add(filePath);
+          _waitedForClosing.start();
           await closing.timeout(
             const Duration(seconds: 10),
             onTimeout: () {},
           );
         }
-        return EditorCoreInfo.loadFromFilePath(filePath);
+        _waitedForClosing.stop();
+        final reading = Stopwatch()..start();
+        final note = await EditorCoreInfo.loadFromFilePath(filePath);
+        _readMs = reading.elapsedMilliseconds;
+        return note;
       },
     );
     await _openAnimationDone();
@@ -643,6 +648,10 @@ class EditorState extends State<Editor> {
     });
     if (LagRecorder.enabled) {
       LagRecorder.note('note opened', {
+        // where the time went: the last save of this note finishing, and
+        // reading the file
+        'waited for save ms': _waitedForClosing.elapsedMilliseconds,
+        'read ms': _readMs,
         'ms': opening.elapsedMilliseconds,
         'pages': coreInfo.pages.length,
         'strokes': coreInfo.pages.fold<int>(
@@ -9009,6 +9018,9 @@ class EditorState extends State<Editor> {
     _leavePictureKept = false;
   }
 
+  final _waitedForClosing = Stopwatch();
+  var _readMs = 0;
+
   /// Keeps a picture of the screen as the note is left, for next time: a
   /// note opens with it showing at once instead of a blank page. Taken
   /// before the pop starts (taking it, and reading it back from the GPU,
@@ -9026,8 +9038,14 @@ class EditorState extends State<Editor> {
     // nor while the app is going away: drawing then raced the screen's end
     final shown =
         WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;
-    if (!justDrew &&
-        shown &&
+    // no picture this time: the last one shows the note as it was before
+    // (erased ink came back for seconds on opening it), so it goes
+    final fresh = !justDrew && shown;
+    if (!fresh && coreInfo.filePath.isNotEmpty) {
+      final stale = FileManager.getFile('${coreInfo.filePath}.open.png');
+      unawaited(stale.exists().then((e) => e ? stale.delete() : null));
+    }
+    if (fresh &&
         coreInfo.readOnlyReason != .placeholder &&
         coreInfo.filePath.isNotEmpty &&
         !NoteLocks.isProtected(coreInfo.filePath) &&

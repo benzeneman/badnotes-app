@@ -919,10 +919,12 @@ class CanvasPainter extends CustomPainter {
   /// As a circle for each hole, a phone's GPU took 18 to 54 ms a frame
   /// while erasing highlighter, more the longer it went on, and as much
   /// while zooming: every circle was cut into triangles on every frame.
-  static List<(Path, double)> _holePaths(Stroke stroke) {
+  static Iterable<(Path, double)> _holePaths(Stroke stroke, [Rect? area]) {
     final holes = stroke.holes;
     var cache = _holePathCache[stroke];
-    if (cache != null && identical(cache.holes, holes)) return cache.paths;
+    if (cache != null && identical(cache.holes, holes)) {
+      return area == null ? cache.paths : cache.over(area);
+    }
     // a cut adds holes at the end of a new list: only those are added on,
     // not the whole way worked out again on every move of the eraser
     if (cache == null ||
@@ -932,7 +934,7 @@ class CanvasPainter extends CustomPainter {
       cache = _holePathCache[stroke] = _HolePaths();
     }
     cache.extend(holes);
-    return cache.paths;
+    return area == null ? cache.paths : cache.over(area);
   }
 
   static final _holePathCache = Expando<_HolePaths>('highlighter holes');
@@ -1168,7 +1170,7 @@ class CanvasPainter extends CustomPainter {
         canvas.clipRect(there);
         canvas.saveLayer(there, Paint());
         draw();
-        for (final (path, radius) in _holePaths(stroke)) {
+        for (final (path, radius) in _holePaths(stroke, there)) {
           canvas.drawPath(path, _clearHole(radius));
         }
         canvas.restore();
@@ -2083,22 +2085,44 @@ class _HolePaths {
 
   final int start;
   var holes = const <({Offset center, double radius})>[];
-  final _byRadius = <double, Path>{};
+
+  /// The eraser's way as lines, one path per size of hole and square of
+  /// the page ([_cell] across): a tile clears only the paths over it. One
+  /// path per size over the whole page made every tile stroke every hole,
+  /// 40-60 ms of GPU a frame once a big area had been erased.
+  final _byCell = <(double, int, int), (Path, Rect)>{};
   List<(Path, double)> paths = const [];
+
+  static const _cell = 256.0;
 
   /// Around all the holes in [paths], or null if none.
   Rect? bounds;
 
+  /// The paths over [area].
+  Iterable<(Path, double)> over(Rect area) sync* {
+    for (final MapEntry(key: (radius, _, _), value: (path, rect))
+        in _byCell.entries) {
+      if (rect.overlaps(area)) yield (path, radius);
+    }
+  }
+
   /// Adds on the holes past those already in.
   void extend(List<({Offset center, double radius})> all) {
     var last = holes.length > start ? holes.last : null;
+    (double, int, int)? lastKey;
     for (final h in all.skip(max(start, holes.length))) {
       final r = Rect.fromCircle(center: h.center, radius: h.radius + 2);
       bounds = bounds?.expandToInclude(r) ?? r;
-      final path = _byRadius.putIfAbsent(h.radius, Path.new);
+      final key = (
+        h.radius,
+        (h.center.dx / _cell).floor(),
+        (h.center.dy / _cell).floor(),
+      );
+      final (path, rect) = _byCell[key] ?? (Path(), r);
+      _byCell[key] = (path, rect.expandToInclude(r));
       final joins =
           last != null &&
-          last.radius == h.radius &&
+          key == lastKey &&
           (h.center - last.center).distance <= h.radius * 1.5;
       if (joins) {
         path.lineTo(h.center.dx, h.center.dy);
@@ -2109,9 +2133,10 @@ class _HolePaths {
           ..lineTo(h.center.dx + 0.01, h.center.dy);
       }
       last = h;
+      lastKey = key;
     }
     holes = all;
-    paths = [for (final e in _byRadius.entries) (e.value, e.key)];
+    paths = [for (final e in _byCell.entries) (e.value.$1, e.key.$1)];
   }
 }
 
