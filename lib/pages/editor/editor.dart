@@ -143,6 +143,10 @@ class Editor extends StatefulWidget {
   /// Words to light up on the page a note opens at, from a search.
   static final searchOnOpen = <String, String>{};
 
+  /// The note that last finished loading (its path), for a tab switch to
+  /// keep the old note up until the new one is ready.
+  static final opened = ValueNotifier<String?>(null);
+
   /// Notes just closed and still being saved, by path: opening one again
   /// waits for it, or it was read as it was before (or empty) and its next
   /// save lost what was just written.
@@ -632,6 +636,11 @@ class EditorState extends State<Editor> {
         });
       }
     }
+    // after this frame: the note is drawn by then
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      Editor.opened.value = null;
+      Editor.opened.value = filePath;
+    });
     if (LagRecorder.enabled) {
       LagRecorder.note('note opened', {
         'ms': opening.elapsedMilliseconds,
@@ -6173,6 +6182,12 @@ class EditorState extends State<Editor> {
           pages: coreInfo.pages,
           chooseLanguages: _chooseHandwritingLanguages,
           initialQuery: query ?? now?.query ?? '',
+          hasPdf: coreInfo.pages.any(
+            (page) => [
+              ?page.backgroundImage,
+              ...page.images,
+            ].any((image) => image is PdfEditorImage),
+          ),
           initialSelected: query == null ? now?.index ?? 0 : 0,
           onPick: (hits, i, q) {
             _search.value = (query: q, hits: hits, index: i);
@@ -6215,6 +6230,16 @@ class EditorState extends State<Editor> {
         ).getOrNull(hit.pageIndex)?.find(query) ?? const [],
       );
     }
+    // typed: the text boxes with the words in them
+    if (hit.source == 'Text') {
+      final q = query.trim().toLowerCase();
+      for (final image in page.images) {
+        if (image is SvgEditorImage &&
+            (image.note?.text.toLowerCase().contains(q) ?? false)) {
+          words.add(image.dstRect);
+        }
+      }
+    }
     if (hit.source == 'PDF') {
       final whole = Offset.zero & page.size;
       try {
@@ -6229,7 +6254,9 @@ class EditorState extends State<Editor> {
       }
     }
     if (!mounted) return;
-    page.searchHighlights = words.isEmpty ? [Offset.zero & page.size] : words;
+    // nowhere to point at (the page's own text): no wash over the whole page,
+    // going to the page is enough
+    page.searchHighlights = words;
     page.redrawStrokes();
     if (words.isNotEmpty) _scrollToSpot(hit.pageIndex, words.first.center.dy);
     _searchHighlightTimer?.cancel();
@@ -6860,12 +6887,17 @@ class EditorState extends State<Editor> {
           ...page.images,
         ].whereType<PdfEditorImage>()) {
           try {
-            texts.add(await pdf.loadText());
+            // a page that never answers doesn't hold up the rest
+            texts.add(await pdf.loadText().timeout(const Duration(seconds: 4)));
           } catch (e) {
             log.warning('Could not read pdf text', e);
           }
         }
         pdfTexts.add(texts.join(' '));
+        LagRecorder.note('search pdf page', {
+          'page': pdfTexts.length,
+          'chars': pdfTexts.last.length,
+        });
         // the results grow a few times a second, not on every page
         if (shown.elapsedMilliseconds > 300) {
           shown.reset();

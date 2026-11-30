@@ -63,6 +63,13 @@ class _CoveredSnapshotState extends State<CoveredSnapshot> {
 
   void _update() {
     _still = _live == null && !(ModalRoute.isCurrentOf(context) ?? true);
+    if (LagRecorder.enabled) {
+      LagRecorder.note('covered snapshot', {
+        'still': _still,
+        'picture': _controller.allowSnapshotting,
+        'cover': '${ModalRoute.of(context)?.secondaryAnimation?.status}',
+      });
+    }
     if (!_still) {
       // the route over it closing: still until it has gone, or the whole
       // screen is drawn live under its closing animation (open was smooth,

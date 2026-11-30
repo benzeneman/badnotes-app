@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:badnotes/components/ui/ui.dart';
 import 'package:badnotes/data/lag_recorder.dart';
 import 'package:flutter/material.dart';
@@ -83,6 +85,20 @@ class _TabbedEditorState extends State<TabbedEditor> {
   late String? _pdfPath = widget.pdfPath;
   var _switches = 0;
 
+  /// The note shown before the switch, kept on top (untouchable) until the
+  /// new one has loaded: no blank page, no jump, the tools don't vanish.
+  ({int key, String? path, String? pdfPath})? _old;
+  Timer? _oldTimer;
+
+  void _dropOld() {
+    _oldTimer?.cancel();
+    if (_old != null && mounted) setState(() => _old = null);
+  }
+
+  void _onOpened() {
+    if (Editor.opened.value == _path) _dropOld();
+  }
+
   var _paneKey = GlobalKey<EditorState>();
   String? _panePath;
 
@@ -106,10 +122,14 @@ class _TabbedEditorState extends State<TabbedEditor> {
       );
     }
     setState(() {
+      _old = (key: _switches, path: _path, pdfPath: _pdfPath);
       _path = path;
       _pdfPath = null;
       _switches++;
     });
+    // never kept long, even if the new note doesn't say it's ready
+    _oldTimer?.cancel();
+    _oldTimer = Timer(const Duration(milliseconds: 1500), _dropOld);
   }
 
   @override
@@ -117,11 +137,14 @@ class _TabbedEditorState extends State<TabbedEditor> {
     super.initState();
     NoteTabs.requested.addListener(_onRequest);
     NoteTabs.savePane = _savePane;
+    Editor.opened.addListener(_onOpened);
   }
 
   @override
   void dispose() {
     NoteTabs.requested.removeListener(_onRequest);
+    Editor.opened.removeListener(_onOpened);
+    _oldTimer?.cancel();
     if (NoteTabs.savePane == _savePane) NoteTabs.savePane = null;
     super.dispose();
   }
@@ -137,13 +160,22 @@ class _TabbedEditorState extends State<TabbedEditor> {
       return ResizableSplit(
         axis: split?.axis ?? Axis.horizontal,
         paneFirst: split?.paneFirst ?? false,
-        // another tab: the new note at once, over its last picture while
-        // it loads. Fading it over the old one drew two whole editors for
-        // the switch, the old one showing through
-        main: Editor(
-          key: ValueKey(_switches),
-          path: _path,
-          pdfPath: _pdfPath,
+        // another tab: the new note under the old one, which stays up
+        // (untouchable) until the new one has loaded. Fading one over the
+        // other drew two editors see-through, and the page went blank
+        main: Stack(
+          fit: StackFit.expand,
+          children: [
+            Editor(key: ValueKey(_switches), path: _path, pdfPath: _pdfPath),
+            if (_old case final old?)
+              IgnorePointer(
+                child: Editor(
+                  key: ValueKey(old.key),
+                  path: old.path,
+                  pdfPath: old.pdfPath,
+                ),
+              ),
+          ],
         ),
         pane: split == null
             ? null

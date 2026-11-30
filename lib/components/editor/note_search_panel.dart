@@ -114,6 +114,7 @@ class NoteSearchPanel extends StatefulWidget {
     required this.onPick,
     required this.chooseLanguages,
     this.initialQuery = '',
+    this.hasPdf = false,
     this.initialSelected = 0,
   });
 
@@ -131,6 +132,9 @@ class NoteSearchPanel extends StatefulWidget {
   final Future<void> Function() chooseLanguages;
 
   final String initialQuery;
+
+  /// The note has a PDF in it.
+  final bool hasPdf;
   final int initialSelected;
 
   @override
@@ -206,6 +210,11 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
                 }
                 final loading =
                     snapshot.connectionState != ConnectionState.done;
+                // read to the end and not a word: a scan, only pictures
+                final pdfEmpty =
+                    !loading &&
+                    widget.hasPdf &&
+                    (snapshot.data ?? const []).every((p) => p.pdf.isEmpty);
                 final q = _query.trim().toLowerCase();
                 return Column(
                   mainAxisSize: MainAxisSize.min,
@@ -337,8 +346,11 @@ class _NoteSearchPanelState extends State<NoteSearchPanel> {
                                 q.isEmpty
                                     ? 'Type to search this notebook'
                                     : loading
-                                    ? 'Searching…'
-                                    : 'Nothing found for “${_query.trim()}”',
+                                    ? 'Searching… (reading the PDF)'
+                                    : 'Nothing found for “${_query.trim()}”'
+                                          '${pdfEmpty ? '\n\nThis PDF has no text in it '
+                                                    '(a scan or pictures), so its '
+                                                    'words can\'t be searched yet.' : ''}',
                                 textAlign: TextAlign.center,
                                 style: BnType.body.copyWith(
                                   color: colors.muted,

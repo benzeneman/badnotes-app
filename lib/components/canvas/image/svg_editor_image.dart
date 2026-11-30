@@ -186,8 +186,28 @@ class SvgEditorImage extends EditorImage {
   /// What this sticky note or text box was made from, if it's one.
   StickyNoteResult? get note => switch (svgLoader) {
     final SvgStringLoader loader => stickyNoteFromSvg(loader.provideSvg(null)),
+    // a box saved in its own file and not read ahead: search missed its
+    // text. Read once, the file doesn't change (a retyped box gets a string)
+    final SvgFileLoader loader => _noteIn(loader.file),
     _ => null,
   };
+
+  /// The box's note read from its file, once per file.
+  (String, StickyNoteResult?)? _fileNote;
+  StickyNoteResult? _noteIn(File file) {
+    if (_fileNote case (final path, final note) when path == file.path) {
+      return note;
+    }
+    return (_fileNote = (file.path, _readNote(file))).$2;
+  }
+
+  static StickyNoteResult? _readNote(File file) {
+    try {
+      return stickyNoteFromSvg(file.readAsStringSync());
+    } catch (_) {
+      return null;
+    }
+  }
 
   bool get _isTextBox => _textBox ??= switch (svgLoader) {
     final SvgStringLoader loader => switch (loader.provideSvg(null)) {
