@@ -173,6 +173,10 @@ void main() {
       );
       final cache = InkCache();
       await _pixels(page, cache, 2);
+      // the 2x image is made before the pinch starts (in CI it was sometimes
+      // still being made on the first frame of the pinch)
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      await _pixels(page, cache, 2);
       final want = await _pixels(page, null, 0.5);
       for (int i = 0; i < 6; i++) {
         InkCache.markMoving();
