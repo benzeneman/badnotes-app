@@ -423,15 +423,12 @@ class _DocumentStudioState extends State<_DocumentStudio> {
                     boxShadow: _previewShadow,
                   ),
                   child: Container(
-                    clipBehavior: Clip.antiAlias,
+                    // the cover's still picture has its corners baked in;
+                    // only the paper needs the clip
+                    clipBehavior: _hasCover ? Clip.none : Clip.antiAlias,
                     decoration: BoxDecoration(
                       border: hairline,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(6),
-                        bottomLeft: Radius.circular(6),
-                        topRight: Radius.circular(16),
-                        bottomRight: Radius.circular(16),
-                      ),
+                      borderRadius: _previewRadius,
                     ),
                     child: _hasCover
                         ? Stack(
@@ -442,6 +439,7 @@ class _DocumentStudioState extends State<_DocumentStudio> {
                                 builder: (context, _) => NotebookCover(
                                   design: _cover,
                                   title: _name.text.trim(),
+                                  radius: _previewRadius,
                                 ),
                               ),
                               const Positioned(
@@ -449,7 +447,14 @@ class _DocumentStudioState extends State<_DocumentStudio> {
                                 top: 0,
                                 bottom: 0,
                                 width: 16,
-                                child: ColoredBox(color: Color(0x2916161A)),
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: Color(0x2916161A),
+                                    borderRadius: BorderRadius.horizontal(
+                                      left: Radius.circular(6),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ],
                           )
@@ -490,6 +495,13 @@ class _DocumentStudioState extends State<_DocumentStudio> {
       ),
     );
   }
+
+  static const _previewRadius = BorderRadius.only(
+    topLeft: Radius.circular(6),
+    bottomLeft: Radius.circular(6),
+    topRight: Radius.circular(16),
+    bottomRight: Radius.circular(16),
+  );
 
   /// One tight shadow: a wide blur is redrawn by the GPU on every frame
   /// the dialog scrolls.
@@ -586,12 +598,10 @@ class _DocumentStudioState extends State<_DocumentStudio> {
       label: label,
       child: GestureDetector(
         onTap: onTap,
-        // a hard-edged clip: the hairline hides its corners, and an
-        // antialiased one per tile was redrawn on every frame
+        // no clip: the covers' still pictures have the corners baked in
         child: Container(
           width: 52,
           height: 70,
-          clipBehavior: Clip.hardEdge,
           decoration: _ring(selected, _coverRadius),
           child: child,
         ),
@@ -618,11 +628,15 @@ class _DocumentStudioState extends State<_DocumentStudio> {
             },
             // its art is a still picture already
             child: ProLimits.isFreeCover(design) || Pro.has
-                ? NotebookCover(design: design, title: '')
+                ? NotebookCover(design: design, title: '', radius: _coverRadius)
                 : Stack(
                     fit: StackFit.expand,
                     children: [
-                      NotebookCover(design: design, title: ''),
+                      NotebookCover(
+                        design: design,
+                        title: '',
+                        radius: _coverRadius,
+                      ),
                       const Positioned(
                         top: 3,
                         right: 3,
@@ -635,8 +649,11 @@ class _DocumentStudioState extends State<_DocumentStudio> {
           label: 'No cover',
           selected: !_hasCover,
           onTap: () => setState(() => _hasCover = false),
-          child: ColoredBox(
-            color: colors.surface,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: colors.surface,
+              borderRadius: _coverRadius,
+            ),
             child: Center(
               child: Text(
                 'None',
