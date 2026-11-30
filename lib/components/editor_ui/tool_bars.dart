@@ -150,6 +150,7 @@ class ToolFloatingBar extends StatelessWidget {
         : FloatingToolbar.savedEdge;
     return FloatingToolbar(
       defaultEdge: defaultEdge,
+      liftedIcon: BnToolIcons.of(currentTool.toolId),
       builder: (context, axis) => ToolSubBar(
         currentTool: currentTool,
         setTool: setTool,
@@ -176,6 +177,7 @@ extension on ToolFloatingBar {
           ? ToolbarEdge.bottom
           : ToolbarEdge.top,
       framed: false,
+      liftedIcon: BnToolIcons.of(currentTool.toolId),
       builder: (context, axis) {
         final edge = FloatingToolbar.edgeOf(context);
         final vertical = axis == Axis.vertical;
